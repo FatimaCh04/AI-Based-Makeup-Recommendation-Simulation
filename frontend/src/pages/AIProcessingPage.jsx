@@ -5,8 +5,10 @@ import {
   AlertCircle, ChevronRight, User, Droplets, Layers, Circle,
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
+import { useAuth } from '../context/AuthContext';
 import { generateImageSignature } from '../utils/virtualMakeupEngine';
 import { detectFaceLandmarks } from '../utils/faceLandmarkDetector';
+import { classifyFaceShape } from '../utils/faceShapeAnalyzer';
 
 const STEPS = [
   'Face Detection & Alignment',
@@ -91,7 +93,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: skinTone,
           skin_tone_hex: skinToneHex,
           undertone: undertone,
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: skinType,
           confidence: 0.90,
           skin_sample_bounds: { x: sx, y: sy, w: sw, h: sh },
@@ -105,7 +107,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: 'Medium',
           skin_tone_hex: '#D8A782',
           undertone: 'Warm',
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: 'Normal',
           confidence: 0.85
         });
@@ -117,7 +119,7 @@ function analyzeInBrowser(imageSrc) {
         skin_tone: 'Medium',
         skin_tone_hex: '#D8A782',
         undertone: 'Warm',
-        face_shape: 'Oval',
+        face_shape: 'Pending Landmark Analysis',
         skin_type: 'Normal',
         confidence: 0.85
       });
@@ -128,6 +130,7 @@ function analyzeInBrowser(imageSrc) {
 export default function AIProcessingPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { isAuthenticated } = useAuth();
 
   const capturedImage =
     location.state?.capturedImage ||
@@ -210,37 +213,97 @@ export default function AIProcessingPage() {
       };
 
       // Authentic MediaPipe 478 Landmark Detection in browser
-      let effectiveLandmarks = raw.landmarks;
-      if (!effectiveLandmarks || !Array.isArray(effectiveLandmarks) || effectiveLandmarks.length < 468) {
-        try {
-          const detResult = await detectFaceLandmarks(capturedImage);
-          if (detResult && detResult.success && detResult.landmarks && detResult.landmarks.length >= 468) {
-            effectiveLandmarks = detResult.landmarks;
-            console.info(`[AIProcessing] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
-          } else {
-            console.warn('[AIProcessing] Browser landmark detection reported no face:', detResult?.error);
-            effectiveLandmarks = null;
-          }
-        } catch (e) {
-          console.error('[AIProcessing] In-browser MediaPipe detection failed:', e);
-          effectiveLandmarks = null;
+      let effectiveLandmarks = null;
+      let detectionDimensions = null;
+      let detectorFailureError = null;
+
+      try {
+        const detResult = await detectFaceLandmarks(capturedImage);
+        if (detResult && detResult.success && detResult.landmarks && detResult.landmarks.length >= 468) {
+          effectiveLandmarks = detResult.landmarks;
+          detectionDimensions = detResult.imageDimensions;
+          console.info(`[AIProcessing] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
+        } else {
+          console.warn('[AIProcessing] Browser landmark detection failed or reported no face:', detResult?.error);
+          detectorFailureError = detResult?.error || 'No face detected in the image.';
         }
+      } catch (e) {
+        console.error('[AIProcessing] In-browser MediaPipe detection failed:', e);
+        detectorFailureError = e.message || 'Detection exception';
       }
 
-      // Never use synthetic or canonical fallback landmarks
-      if (effectiveLandmarks && effectiveLandmarks.length >= 468) {
+      const hasValidDimensions = (
+        detectionDimensions &&
+        typeof detectionDimensions.width === 'number' &&
+        typeof detectionDimensions.height === 'number' &&
+        Number.isFinite(detectionDimensions.width) &&
+        Number.isFinite(detectionDimensions.height) &&
+        detectionDimensions.width > 0 &&
+        detectionDimensions.height > 0
+      );
+
+      if (effectiveLandmarks && effectiveLandmarks.length >= 468 && hasValidDimensions) {
         safeAnalysis.landmarks = effectiveLandmarks;
         sessionStorage.setItem('glamai_face_landmarks', JSON.stringify({
           landmarks: effectiveLandmarks,
           image_signature: imgSig
         }));
+
+        // Authoritative Phase 2A face shape classification
+        const shapeResult = classifyFaceShape(effectiveLandmarks, detectionDimensions);
+        safeAnalysis.face_shape = shapeResult.primary_shape;
+        safeAnalysis.face_shape_details = shapeResult;
       } else {
+        // Integration-level detector or dimension failure result (classifier NOT evaluated)
         safeAnalysis.landmarks = null;
         sessionStorage.removeItem('glamai_face_landmarks');
+        safeAnalysis.face_shape = 'Unverified';
+
+        const isDimensionFailure = Boolean(effectiveLandmarks && effectiveLandmarks.length >= 468 && !hasValidDimensions);
+        const errorType = isDimensionFailure
+          ? 'INVALID_IMAGE_DIMENSIONS'
+          : (detectorFailureError ? 'DETECTOR_FAILURE' : 'NO_FACE_DETECTED');
+        const errorMessage = isDimensionFailure
+          ? 'Image dimensions are non-positive or non-finite.'
+          : (detectorFailureError || 'MediaPipe face landmarker could not detect a face.');
+        const qualityFlag = isDimensionFailure
+          ? 'INVALID_IMAGE_DIMENSIONS'
+          : (detectorFailureError ? 'LANDMARK_DETECTION_FAILED' : 'NO_FACE_DETECTED');
+
+        safeAnalysis.face_shape_details = {
+          source: 'pipeline_detector_failure',
+          is_classifier_evaluated: false,
+          error_type: errorType,
+          error_message: errorMessage,
+          primary_shape: 'Unverified',
+          secondary_shape: null,
+          top_candidate: 'Unverified',
+          confidence_tier: 'Unverified',
+          ambiguity_margin: 0.0,
+          affinities: {},
+          is_ambiguous: false,
+          diagnostics: {
+            status: 'detector_failure',
+            quality_flags: [qualityFlag],
+            is_calibrated: false,
+            calibration_status: 'unverified_detector_failure'
+          }
+        };
       }
 
-      sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(safeAnalysis));
-      sessionStorage.setItem('glamai_member_analysis', JSON.stringify(safeAnalysis));
+      // Member / Guest Session Separation
+      if (isAuthenticated) {
+        sessionStorage.setItem('glamai_member_analysis', JSON.stringify(safeAnalysis));
+        sessionStorage.removeItem('glamai_guest_analysis');
+      } else {
+        sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(safeAnalysis));
+        sessionStorage.removeItem('glamai_member_analysis');
+      }
+
+      // Clear any prior fallback signatures so fresh analysis cannot inherit stale state
+      sessionStorage.removeItem('glamai_oval_fallback_signature');
+      sessionStorage.removeItem('glamai_is_oval_fallback');
+
       setAnalysis(safeAnalysis);
       setProgress(100);
       await delay(300);
@@ -439,12 +502,14 @@ export default function AIProcessingPage() {
         {/* Photo thumbnail */}
         <div className="sm:col-span-4">
           <div className="bg-white rounded-3xl border border-[#F8DCE5] shadow-xs overflow-hidden">
-            <img
-              src={capturedImage}
-              alt="Your photo"
-              className="w-full aspect-[3/4] object-contain object-center bg-[#181316]"
-            />
-            <div className="px-4 py-3 flex items-center justify-between">
+            <div className="relative w-full aspect-[3/4] max-h-[380px] sm:max-h-none overflow-hidden bg-[#FFF1F5] flex items-center justify-center">
+              <img
+                src={capturedImage}
+                alt="Your photo"
+                className="w-full h-full object-cover object-center"
+              />
+            </div>
+            <div className="px-4 py-3 flex items-center justify-between border-t border-[#F8DCE5]/60 bg-white">
               <span className="text-xs font-semibold text-[#30232A]/70">Analyzed Photo</span>
               <div className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                 <CheckCircle2 className="w-3 h-3" />
@@ -466,7 +531,7 @@ export default function AIProcessingPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
             {/* Skin Tone */}
             <div className="flex items-center justify-between p-3 rounded-2xl bg-[#FFF1F5] border border-[#F8DCE5]/80">
               <div className="flex items-center gap-2 text-[#30232A]/70 font-medium">
@@ -540,10 +605,10 @@ export default function AIProcessingPage() {
       </div>
 
       {/* CTA → Event Selection */}
-      <div className="flex justify-end">
+      <div className="flex justify-end w-full">
         <button
           onClick={handleProceedToEventSelection}
-          className="flex items-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#B92F60] via-[#C94D78] to-[#B92F60] hover:opacity-95 text-white text-sm font-bold shadow-md shadow-[#B92F60]/20 transition-all active:scale-[0.99]"
+          className="w-full sm:w-auto flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#B92F60] via-[#C94D78] to-[#B92F60] hover:opacity-95 text-white text-sm font-bold shadow-md shadow-[#B92F60]/20 transition-all active:scale-[0.99]"
         >
           <span>Select Your Event</span>
           <ChevronRight className="w-4 h-4" />

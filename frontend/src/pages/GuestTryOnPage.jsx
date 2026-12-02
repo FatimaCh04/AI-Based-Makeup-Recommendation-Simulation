@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
   Sparkles, ArrowLeft, Download, RotateCcw, RefreshCw,
   Palette, Droplets, Lock, UserPlus, LogIn, Bookmark, Check, AlertCircle
@@ -20,8 +20,17 @@ import {
   generateImageSignature
 } from '../utils/virtualMakeupEngine';
 
+const CANONICAL_SHAPES = ['Oval', 'Round', 'Square', 'Heart', 'Oblong'];
+
+function normalizeCanonicalShape(rawShape) {
+  if (!rawShape || typeof rawShape !== 'string') return null;
+  const trimmed = rawShape.trim();
+  return CANONICAL_SHAPES.find(c => c.toLowerCase() === trimmed.toLowerCase()) || null;
+}
+
 export default function GuestTryOnPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { isAuthenticated } = useAuth();
 
   // If user is registered / authenticated, redirect them immediately to the member Recommendation result page
@@ -39,6 +48,29 @@ export default function GuestTryOnPage() {
   const [simulatedImage, setSimulatedImage] = useState(null);
   const [recommendedItems, setRecommendedItems] = useState([]);
   const [landmarksMissing, setLandmarksMissing] = useState(false);
+
+  const authenticImageSig = (
+    typeof analysis?.image_signature === 'string' && analysis.image_signature.trim().length > 0
+      ? analysis.image_signature.trim()
+      : null
+  );
+  const storedFallbackSig = sessionStorage.getItem('glamai_oval_fallback_signature');
+
+  const isOvalFallback = Boolean(
+    analysis?.face_shape === 'Uncertain' && (
+      location.state?.isOvalFallback === true
+        ? true
+        : location.state?.isOvalFallback === false
+          ? false
+          : Boolean(authenticImageSig && storedFallbackSig && storedFallbackSig === authenticImageSig)
+    )
+  );
+
+  const isAmbiguous = Boolean(
+    location.state?.isAmbiguous ||
+    sessionStorage.getItem('glamai_is_ambiguous') === 'true' ||
+    analysis?.face_shape === 'Ambiguous'
+  );
 
   // Generate simulated makeup image honestly via offscreen canvas
   const createSimulatedMakeup = useCallback((srcUrl, foundationItem, blushItem, highlighterItem, eyeItem, linerItem, mascaraItem, lipItem, currentAnalysis) => {
@@ -71,7 +103,18 @@ export default function GuestTryOnPage() {
 
         if (landmarks) {
           setLandmarksMissing(false);
-          const faceShape = currentAnalysis?.face_shape || 'Oval';
+          const validCandidate = normalizeCanonicalShape(currentAnalysis?.face_shape_details?.top_candidate);
+          const validCanonicalShape = normalizeCanonicalShape(currentAnalysis?.face_shape);
+
+          const effectiveSimShape = (() => {
+            if (isOvalFallback) return 'Oval';
+            if (isAmbiguous) return validCandidate || 'Unadjusted';
+            if (currentAnalysis?.face_shape === 'Uncertain') return 'Unadjusted';
+            if (currentAnalysis?.face_shape === 'Unverified') return 'Unadjusted';
+            return validCanonicalShape || 'Unadjusted';
+          })();
+
+          const faceShape = effectiveSimShape;
           const isGlamOccasion = ['wedding', 'party', 'eid'].includes((occasion || '').toLowerCase());
 
           // 1. Realistic Face-Aware Foundation Pass
@@ -159,7 +202,7 @@ export default function GuestTryOnPage() {
       setSimulatedImage(canvas.toDataURL('image/jpeg', 0.92));
     };
     img.src = srcUrl;
-  }, [occasion]);
+  }, [occasion, isOvalFallback, isAmbiguous]);
 
   useEffect(() => {
     const storedAnalysis = sessionStorage.getItem('glamai_guest_analysis');
@@ -329,6 +372,26 @@ export default function GuestTryOnPage() {
                   {timeOfDay} Look
                 </span>
               </div>
+
+              {/* Fallback Notice for Uncertain Face Shape */}
+              {isOvalFallback && (
+                <div className="mb-4 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5 shadow-2xs">
+                  <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                  <p className="text-[11px] text-amber-800/85 leading-relaxed">
+                    <strong>Oval Fallback Applied:</strong> Facial geometry could not be verified from the photo. This palette applies <strong>Oval archetype rules</strong> (Classic Apple Sweep blush, balanced highlight). Contour angles are not personalized.
+                  </p>
+                </div>
+              )}
+
+              {/* Ambiguous Shape Notice */}
+              {isAmbiguous && !isOvalFallback && (
+                <div className="mb-4 p-3 rounded-2xl bg-purple-50 border border-purple-200 text-xs text-purple-900 flex items-start gap-2 shadow-2xs">
+                  <Sparkles className="w-3.5 h-3.5 text-purple-600 flex-shrink-0 mt-0.5" />
+                  <p className="text-[11px] text-purple-800/85 leading-relaxed">
+                    <strong>Hybrid Face Shape:</strong> Close geometric affinity to both <strong>{analysis?.face_shape_details?.top_candidate || 'primary'}</strong> and <strong>{analysis?.face_shape_details?.secondary_shape || 'secondary'}</strong> archetypes.
+                  </p>
+                </div>
+              )}
 
               {/* 7 Recommended Makeup Items */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

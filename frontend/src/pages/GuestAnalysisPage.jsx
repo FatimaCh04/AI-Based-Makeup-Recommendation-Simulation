@@ -4,6 +4,8 @@ import { Sparkles, ArrowLeft, Check, AlertCircle, RotateCcw, Loader2 } from 'luc
 import { analysisService } from '../services/analysisService';
 import { generateImageSignature } from '../utils/virtualMakeupEngine';
 import { detectFaceLandmarks } from '../utils/faceLandmarkDetector';
+import { classifyFaceShape } from '../utils/faceShapeAnalyzer';
+import { useAuth } from '../context/AuthContext';
 
 const ANALYSIS_STEPS = [
   { id: 'face_detection', label: 'Face Detection', message: 'Detecting facial boundaries...' },
@@ -80,7 +82,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: skinTone,
           skin_tone_hex: skinToneHex,
           undertone: undertone,
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: skinType,
           confidence: 0.90,
           skin_sample_bounds: { x: sx, y: sy, w: sw, h: sh },
@@ -94,7 +96,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: 'Medium',
           skin_tone_hex: '#D8A782',
           undertone: 'Warm',
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: 'Normal',
           confidence: 0.85
         });
@@ -106,7 +108,7 @@ function analyzeInBrowser(imageSrc) {
         skin_tone: 'Medium',
         skin_tone_hex: '#D8A782',
         undertone: 'Warm',
-        face_shape: 'Oval',
+        face_shape: 'Pending Landmark Analysis',
         skin_type: 'Normal',
         confidence: 0.85
       });
@@ -116,6 +118,7 @@ function analyzeInBrowser(imageSrc) {
 
 export default function GuestAnalysisPage() {
   const navigate = useNavigate();
+  const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [imageData, setImageData] = useState(null);
   const [stepStatuses, setStepStatuses] = useState(
     ANALYSIS_STEPS.map(() => STATUS.WAITING)
@@ -133,14 +136,27 @@ export default function GuestAnalysisPage() {
   );
   const progress = Math.round((completedCount / ANALYSIS_STEPS.length) * 100);
 
+  // If an authenticated member accesses the guest pipeline, redirect to member flow
   useEffect(() => {
+    if (!authLoading && isAuthenticated && user) {
+      const stored = sessionStorage.getItem('glamai_guest_image');
+      if (stored) {
+        navigate('/processing', { state: { capturedImage: stored }, replace: true });
+      } else {
+        navigate('/capture', { replace: true });
+      }
+    }
+  }, [authLoading, isAuthenticated, user, navigate]);
+
+  useEffect(() => {
+    if (authLoading || (isAuthenticated && user)) return;
     const stored = sessionStorage.getItem('glamai_guest_image');
     if (!stored) {
       navigate('/guest/upload');
       return;
     }
     setImageData(stored);
-  }, [navigate]);
+  }, [authLoading, isAuthenticated, user, navigate]);
 
   // Subtle scanning line animation
   useEffect(() => {
@@ -246,36 +262,89 @@ export default function GuestAnalysisPage() {
       // Attach image signature to guarantee cache safety and 1:1 image binding
       analysisData.image_signature = generateImageSignature(imageData);
       // Authentic MediaPipe 478 Landmark Detection in browser
-      let effectiveLandmarks = analysisData.landmarks;
-      if (!effectiveLandmarks || !Array.isArray(effectiveLandmarks) || effectiveLandmarks.length < 468) {
-        try {
-          const detResult = await detectFaceLandmarks(imageData);
-          if (detResult && detResult.success && detResult.landmarks && detResult.landmarks.length >= 468) {
-            effectiveLandmarks = detResult.landmarks;
-            console.info(`[GuestAnalysis] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
-          } else {
-            console.warn('[GuestAnalysis] Browser landmark detection reported no face:', detResult?.error);
-            effectiveLandmarks = null;
-          }
-        } catch (e) {
-          console.error('[GuestAnalysis] In-browser MediaPipe detection failed:', e);
-          effectiveLandmarks = null;
+      let effectiveLandmarks = null;
+      let detectionDimensions = null;
+      let detectorFailureError = null;
+
+      try {
+        const detResult = await detectFaceLandmarks(imageData);
+        if (detResult && detResult.success && detResult.landmarks && detResult.landmarks.length >= 468) {
+          effectiveLandmarks = detResult.landmarks;
+          detectionDimensions = detResult.imageDimensions;
+          console.info(`[GuestAnalysis] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
+        } else {
+          console.warn('[GuestAnalysis] Browser landmark detection reported no face:', detResult?.error);
+          detectorFailureError = detResult?.error || 'No face detected in the image.';
         }
+      } catch (e) {
+        console.error('[GuestAnalysis] In-browser MediaPipe detection failed:', e);
+        detectorFailureError = e.message || 'Detection exception';
       }
 
-      // Never use synthetic or canonical fallback landmarks
-      if (effectiveLandmarks && effectiveLandmarks.length >= 468) {
+      const hasValidDimensions = (
+        detectionDimensions &&
+        typeof detectionDimensions.width === 'number' &&
+        typeof detectionDimensions.height === 'number' &&
+        Number.isFinite(detectionDimensions.width) &&
+        Number.isFinite(detectionDimensions.height) &&
+        detectionDimensions.width > 0 &&
+        detectionDimensions.height > 0
+      );
+
+      if (effectiveLandmarks && effectiveLandmarks.length >= 468 && hasValidDimensions) {
         analysisData.landmarks = effectiveLandmarks;
         sessionStorage.setItem('glamai_face_landmarks', JSON.stringify({
           landmarks: effectiveLandmarks,
           image_signature: analysisData.image_signature
         }));
+
+        // Authoritative Phase 2A face shape classification
+        const shapeResult = classifyFaceShape(effectiveLandmarks, detectionDimensions);
+        analysisData.face_shape = shapeResult.primary_shape;
+        analysisData.face_shape_details = shapeResult;
       } else {
+        // Integration-level detector or dimension failure result (classifier NOT evaluated)
         analysisData.landmarks = null;
         sessionStorage.removeItem('glamai_face_landmarks');
+        analysisData.face_shape = 'Unverified';
+
+        const isDimensionFailure = Boolean(effectiveLandmarks && effectiveLandmarks.length >= 468 && !hasValidDimensions);
+        const errorType = isDimensionFailure
+          ? 'INVALID_IMAGE_DIMENSIONS'
+          : (detectorFailureError ? 'DETECTOR_FAILURE' : 'NO_FACE_DETECTED');
+        const errorMessage = isDimensionFailure
+          ? 'Image dimensions are non-positive or non-finite.'
+          : (detectorFailureError || 'MediaPipe face landmarker could not detect a face.');
+        const qualityFlag = isDimensionFailure
+          ? 'INVALID_IMAGE_DIMENSIONS'
+          : (detectorFailureError ? 'LANDMARK_DETECTION_FAILED' : 'NO_FACE_DETECTED');
+
+        analysisData.face_shape_details = {
+          source: 'pipeline_detector_failure',
+          is_classifier_evaluated: false,
+          error_type: errorType,
+          error_message: errorMessage,
+          primary_shape: 'Unverified',
+          secondary_shape: null,
+          top_candidate: 'Unverified',
+          confidence_tier: 'Unverified',
+          ambiguity_margin: 0.0,
+          affinities: {},
+          is_ambiguous: false,
+          diagnostics: {
+            status: 'detector_failure',
+            quality_flags: [qualityFlag],
+            is_calibrated: false,
+            calibration_status: 'unverified_detector_failure'
+          }
+        };
       }
 
+      // Guest session cleanup must only affect guest-owned data. Never touch glamai_member_analysis!
       sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(analysisData));
+      // Clear any prior fallback signatures so fresh analysis cannot inherit stale state
+      sessionStorage.removeItem('glamai_oval_fallback_signature');
+      sessionStorage.removeItem('glamai_is_oval_fallback');
       setIsComplete(true);
 
     } catch (err) {
