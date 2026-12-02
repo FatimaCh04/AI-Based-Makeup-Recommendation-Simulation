@@ -1,0 +1,20 @@
+Test_ID,Non_Identifying_Image_ID,Scenario_Category,UI_Flow,Local_Commit_or_Model_Ver,Live_Commit_or_Model_Ver,Local_Face_Shape,Local_Top_Candidate,Local_Confidence_Tier,Local_Quality_Flags,Local_Ambiguity_Margin,Local_D4_FAR_JCR_FCR_ThetaJaw,Local_API_Status_And_Source,Live_Face_Shape,Live_Top_Candidate,Live_Confidence_Tier,Live_Quality_Flags,Live_Ambiguity_Margin,Live_D4_FAR_JCR_FCR_ThetaJaw,Live_API_Status_And_Source,Max_D4_Delta,Differences,Possible_Cause,Pass_Fail_Status,Tester_Notes
+TC-01,FIX_HERO_CLEAN_01,1_Clear_Frontal_Face,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Do not assume live model/commit matches local; inspect sessionStorage & Network tab before grading
+TC-02A,DEV_HEART_001,2_Different_Face_Shape_Heart,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify top_candidate & uncalibrated affinities
+TC-02B,DEV_OBLONG_160,2_Different_Face_Shape_Oblong,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify top_candidate & uncalibrated affinities
+TC-02C,DEV_OVAL_320,2_Different_Face_Shape_Oval,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify top_candidate & uncalibrated affinities
+TC-02D,DEV_ROUND_480,2_Different_Face_Shape_Round,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify top_candidate & uncalibrated affinities
+TC-02E,DEV_SQUARE_640,2_Different_Face_Shape_Square,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify top_candidate & uncalibrated affinities
+TC-03A,SYN_LIGHT_DARK_01,3_Lighting_Warm_LowLight,Member (/capture -> /result),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Note API OpenCV vs Serverless skin tone divergence
+TC-03B,SYN_LIGHT_BRIGHT_01,3_Lighting_Harsh_Overexposed,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Compare D4 sensitivity under overexposure
+TC-04A,SYN_DIST_FAR_01,4_Distance_Far_SmallScale,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Expect Uncertain + FACE_SCALE_TOO_SMALL
+TC-04B,FIX_DIST_CLOSE_01,4_Distance_Close_Cropped,Member (/capture -> /select-event),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Expect Uncertain + RAW_BOUNDARY_COLLISION_TRUNCATED if edge <=0.015
+TC-05,FIX_GLASSES_01,5_Face_With_Glasses,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Check eye corner (33/263) & roll sensitivity
+TC-06,SYN_OCCLUDED_CHIN_01,6_Partial_Face_Occlusion,Guest & Member,,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify gate rejection / Unverified blocking
+TC-07,SYN_MULTI_FACE_01,7_Multiple_Faces,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Check backend multiple_faces_detected vs browser numFaces=1
+TC-08,SYN_NO_FACE_01,8_No_Face_Image,Guest & Member,,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify Unverified block on Results/EventSelection & check loading/profile bug
+TC-09,SYN_INVALID_FILE_01,9_Invalid_File_Type,Guest & Member,,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Inline client-side rejection expected; zero API call
+TC-10,SYN_TINY_IMG_01,10_Very_Small_Image,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Expect Uncertain or Unverified fail-closed
+TC-11,SYN_BLURRY_01,11_Blurry_Image,Member (/capture -> /select-event),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Verify D4 drift vs TC-01 or clean detector failure
+TC-12A,SYN_ROT_15DEG_01,12_Rotated_Face_Moderate_15deg,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Expect VALID and roll_degrees ~ 15.0 deg
+TC-12B,SYN_ROT_30DEG_01,12_Rotated_Face_Excessive_30deg,Guest (/guest/upload -> /guest/results),,,,,,,,,,,,,,,,,,,,PENDING_EXECUTION,Expect Uncertain + EXCESSIVE_IN_PLANE_ROLL
