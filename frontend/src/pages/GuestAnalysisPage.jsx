@@ -354,6 +354,9 @@ export default function GuestAnalysisPage() {
 
       // Guest session cleanup must only affect guest-owned data. Never touch glamai_member_analysis!
       sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(analysisData));
+      // Clear any prior fallback signatures so fresh analysis cannot inherit stale state
+      sessionStorage.removeItem('glamai_oval_fallback_signature');
+      sessionStorage.removeItem('glamai_is_oval_fallback');
       setIsComplete(true);
 
     } catch (err) {
