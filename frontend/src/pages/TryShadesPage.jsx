@@ -28,6 +28,14 @@ function normalizeCanonicalShape(rawShape) {
   return CANONICAL_SHAPES.find(c => c.toLowerCase() === trimmed.toLowerCase()) || null;
 }
 
+const CANONICAL_SHAPES = ['Oval', 'Round', 'Square', 'Heart', 'Oblong'];
+
+function normalizeCanonicalShape(rawShape) {
+  if (!rawShape || typeof rawShape !== 'string') return null;
+  const trimmed = rawShape.trim();
+  return CANONICAL_SHAPES.find(c => c.toLowerCase() === trimmed.toLowerCase()) || null;
+}
+
 export default function TryShadesPage() {
   const navigate = useNavigate();
   const location = useLocation();
