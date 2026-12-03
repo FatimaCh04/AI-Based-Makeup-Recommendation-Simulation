@@ -142,6 +142,14 @@ export default function CameraCapturePage() {
     if (!preview) return;
 
     invalidateLandmarkCache('all');
+    sessionStorage.removeItem('glamai_member_analysis');
+    sessionStorage.removeItem('glamai_guest_analysis');
+    sessionStorage.removeItem('glamai_recommendation');
+    sessionStorage.removeItem('glamai_guest_palette');
+    sessionStorage.removeItem('glamai_oval_fallback_signature');
+    sessionStorage.removeItem('glamai_is_oval_fallback');
+    sessionStorage.removeItem('glamai_is_ambiguous');
+    sessionStorage.removeItem('glamai_quality_rejected_signature');
 
     if (imageFile) {
       const reader = new FileReader();
@@ -190,8 +198,8 @@ export default function CameraCapturePage() {
 
       {/* Camera Live Stream Mode */}
       {mode === 'camera' && (
-        <div className="max-w-md mx-auto bg-white rounded-3xl border border-[#F8DCE5] shadow-xs overflow-hidden">
-          <div className="relative aspect-[3/4] max-h-[480px] sm:max-h-[520px] bg-black rounded-t-3xl overflow-hidden flex items-center justify-center">
+        <div className="w-full max-w-sm sm:max-w-md mx-auto bg-white rounded-3xl border border-[#F8DCE5] shadow-sm overflow-hidden">
+          <div className="relative w-full aspect-[3/4] bg-black rounded-t-3xl overflow-hidden flex items-center justify-center">
             <video
               ref={videoRef}
               autoPlay
@@ -210,17 +218,17 @@ export default function CameraCapturePage() {
             )}
             <div className="absolute inset-8 sm:inset-10 border-2 border-white/35 rounded-[2.5rem] pointer-events-none flex items-center justify-center shadow-inner" />
           </div>
-          <div className="p-4 flex items-center justify-center gap-3 bg-[#FFF1F5]/40 border-t border-[#F8DCE5]/60">
+          <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row items-center justify-center gap-2.5 sm:gap-3 bg-[#FFF1F5]/40 border-t border-[#F8DCE5]/60">
             <button
               onClick={() => { stopCamera(); setMode(null); }}
-              className="px-4 py-2 text-xs font-semibold text-[#30232A]/70 hover:text-[#30232A] border border-[#F8DCE5] bg-white rounded-xl transition-colors shadow-2xs"
+              className="w-full sm:w-auto px-4 py-2.5 text-xs font-semibold text-[#30232A]/70 hover:text-[#30232A] border border-[#F8DCE5] bg-white rounded-xl transition-colors shadow-2xs text-center"
             >
               Cancel
             </button>
             <button
               onClick={capturePhoto}
               disabled={!cameraReady}
-              className="px-5 py-2 text-xs font-semibold text-white bg-[#B92F60] hover:bg-[#C94D78] rounded-xl shadow-xs transition-all disabled:opacity-50 flex items-center gap-1.5"
+              className="w-full sm:w-auto px-5 py-2.5 text-xs font-semibold text-white bg-[#B92F60] hover:bg-[#C94D78] rounded-xl shadow-xs transition-all disabled:opacity-50 flex items-center justify-center gap-1.5"
             >
               <Camera className="w-3.5 h-3.5" />
               Capture Photo
@@ -231,8 +239,8 @@ export default function CameraCapturePage() {
 
       {/* Selected Image Preview Mode */}
       {mode === 'preview' && preview && (
-        <div className="max-w-md mx-auto bg-white rounded-3xl border border-[#F8DCE5] shadow-xs overflow-hidden">
-          <div className="relative bg-[#1A1417] flex items-center justify-center aspect-[3/4] max-h-[480px] sm:max-h-[520px] overflow-hidden rounded-t-3xl">
+        <div className="w-full max-w-sm sm:max-w-md mx-auto bg-white rounded-3xl border border-[#F8DCE5] shadow-sm overflow-hidden">
+          <div className="relative w-full aspect-[3/4] bg-[#FFF1F5] flex items-center justify-center overflow-hidden rounded-t-3xl">
             <img
               src={preview}
               alt="Your photo"
@@ -240,23 +248,23 @@ export default function CameraCapturePage() {
             />
             <button
               onClick={handleRemoveImage}
-              className="absolute top-4 right-4 w-8 h-8 bg-black/60 hover:bg-black/80 text-white rounded-full flex items-center justify-center backdrop-blur-md shadow-md transition-colors"
+              className="absolute top-3.5 right-3.5 w-8 h-8 bg-black/50 hover:bg-black/75 text-white rounded-full flex items-center justify-center backdrop-blur-md shadow-md transition-colors z-10"
               title="Remove Photo"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="p-3.5 flex items-center justify-center gap-3 bg-[#FFF1F5]/40 border-t border-[#F8DCE5]/60">
+          <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row items-center justify-center gap-2.5 sm:gap-3 bg-[#FFF1F5]/40 border-t border-[#F8DCE5]/60">
             <button
               onClick={handleRemoveImage}
-              className="px-3.5 py-2 text-xs font-semibold text-[#30232A]/70 hover:text-[#30232A] border border-[#F8DCE5] bg-white rounded-xl transition-colors flex items-center gap-1.5 shadow-2xs"
+              className="w-full sm:w-auto px-4 py-2.5 text-xs font-semibold text-[#30232A]/70 hover:text-[#30232A] border border-[#F8DCE5] bg-white rounded-xl transition-colors flex items-center justify-center gap-1.5 shadow-2xs"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Change Photo
             </button>
             <button
               onClick={handleContinue}
-              className="px-5 py-2 text-xs font-semibold text-white bg-[#B92F60] hover:bg-[#C94D78] rounded-xl shadow-xs transition-all flex items-center gap-1.5"
+              className="w-full sm:w-auto px-6 py-2.5 text-xs font-semibold text-white bg-[#B92F60] hover:bg-[#C94D78] rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5"
             >
               Continue to Analysis
               <ChevronRight className="w-3.5 h-3.5" />

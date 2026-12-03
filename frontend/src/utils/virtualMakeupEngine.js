@@ -2237,7 +2237,23 @@ export function renderLipstickSimulation(imageSource, landmarks, options = {}) {
  * @returns {Array|null} 478 landmarks array or null if unavailable/mismatched
  */
 export function getCachedLandmarks(analysis, imageSrc = null, context = 'auto', canvasWidth = null, canvasHeight = null) {
+  if (
+    analysis?.is_blurry === true ||
+    analysis?.image_quality_passed === false ||
+    analysis?.face_shape_details?.source === 'image_quality_blur_gate' ||
+    analysis?.face_detected === false ||
+    analysis?.face_shape === 'Unverified' ||
+    analysis?.face_shape_details?.source === 'pipeline_detector_failure'
+  ) {
+    return null;
+  }
+
   const expectedSig = imageSrc ? generateImageSignature(imageSrc) : null;
+  try {
+    if (expectedSig && typeof sessionStorage !== 'undefined' && sessionStorage.getItem('glamai_quality_rejected_signature') === expectedSig) {
+      return null;
+    }
+  } catch {}
 
   // Helper to test if a candidate is valid landmarks and matches the expected image
   const check = (cand) => {

@@ -74,12 +74,20 @@ export default function SavedLooksPage() {
       sessionStorage.setItem('glamai_guest_time', look.time_of_day);
     }
     if (look.analysis) {
-      sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(look.analysis));
+      sessionStorage.setItem('glamai_member_analysis', JSON.stringify(look.analysis));
+    } else {
+      sessionStorage.removeItem('glamai_member_analysis');
     }
+    sessionStorage.removeItem('glamai_guest_analysis');
     if (look.shades) {
       sessionStorage.setItem('glamai_guest_palette', JSON.stringify({ shades: look.shades }));
     }
-    navigate('/result');
+
+    // Purge transient fallback keys so saved looks never inherit stale session fallback
+    sessionStorage.removeItem('glamai_oval_fallback_signature');
+    sessionStorage.removeItem('glamai_is_oval_fallback');
+
+    navigate('/result', { state: { isOvalFallback: false } });
   };
 
   return (

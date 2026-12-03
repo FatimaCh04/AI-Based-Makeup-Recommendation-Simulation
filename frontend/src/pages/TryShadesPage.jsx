@@ -18,11 +18,62 @@ import {
   detectRealLandmarksInBrowser,
   generateImageSignature
 } from '../utils/virtualMakeupEngine';
+import { isAnalysisQualityRejected } from '../utils/imageQualityAnalyzer';
+
+const CANONICAL_SHAPES = ['Oval', 'Round', 'Square', 'Heart', 'Oblong'];
+
+function normalizeCanonicalShape(rawShape) {
+  if (!rawShape || typeof rawShape !== 'string') return null;
+  const trimmed = rawShape.trim();
+  return CANONICAL_SHAPES.find(c => c.toLowerCase() === trimmed.toLowerCase()) || null;
+}
 
 export default function TryShadesPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { isAuthenticated, user } = useAuth();
+
+  const analysis = location.state?.analysis || (() => {
+    const s = isAuthenticated
+      ? (sessionStorage.getItem('glamai_member_analysis') || sessionStorage.getItem('glamai_guest_analysis'))
+      : sessionStorage.getItem('glamai_guest_analysis');
+    if (s) try { return JSON.parse(s); } catch {}
+    return null;
+  })();
+
+  const authenticImageSig = (
+    typeof analysis?.image_signature === 'string' && analysis.image_signature.trim().length > 0
+      ? analysis.image_signature.trim()
+      : null
+  );
+  const storedFallbackSig = sessionStorage.getItem('glamai_oval_fallback_signature');
+
+  const isOvalFallback = Boolean(
+    analysis?.face_shape === 'Uncertain' && (
+      location.state?.isOvalFallback === true
+        ? true
+        : location.state?.isOvalFallback === false
+          ? false
+          : Boolean(authenticImageSig && storedFallbackSig && storedFallbackSig === authenticImageSig)
+    )
+  );
+
+  const isAmbiguous = Boolean(
+    location.state?.isAmbiguous ||
+    sessionStorage.getItem('glamai_is_ambiguous') === 'true' ||
+    analysis?.face_shape === 'Ambiguous'
+  );
+
+  const validCandidate = normalizeCanonicalShape(analysis?.face_shape_details?.top_candidate);
+  const validCanonicalShape = normalizeCanonicalShape(analysis?.face_shape);
+
+  const effectiveSimShape = (() => {
+    if (isOvalFallback) return 'Oval';
+    if (isAmbiguous) return validCandidate || 'Unadjusted';
+    if (analysis?.face_shape === 'Uncertain') return 'Unadjusted';
+    if (analysis?.face_shape === 'Unverified') return 'Unadjusted';
+    return validCanonicalShape || 'Unadjusted';
+  })();
 
   const [activeTab, setActiveTab] = useState('Lipstick');
   const [selectedShadeIndex, setSelectedShadeIndex] = useState(0);
@@ -32,9 +83,25 @@ export default function TryShadesPage() {
   const [landmarksMissing, setLandmarksMissing] = useState(false);
 
   // User image or default model
+  const hasExplicitUserImage = Boolean(
+    location.state?.capturedImage || sessionStorage.getItem('glamai_guest_image')
+  );
   const userImage = location.state?.capturedImage ||
     sessionStorage.getItem('glamai_guest_image') ||
     "https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?auto=format&fit=crop&w=800&q=80";
+
+  const currentImageSig = hasExplicitUserImage ? generateImageSignature(userImage) : null;
+  const qualityGuard = isAnalysisQualityRejected(analysis, currentImageSig);
+  const isRejectedSig = Boolean(
+    currentImageSig && sessionStorage.getItem('glamai_quality_rejected_signature') === currentImageSig
+  );
+  const hasSavedPalette = Boolean(sessionStorage.getItem('glamai_guest_palette') || sessionStorage.getItem('glamai_recommendation'));
+  const isBlockedSimulation = Boolean(
+    qualityGuard.rejected ||
+    isRejectedSig ||
+    (hasExplicitUserImage && !analysis && !hasSavedPalette) ||
+    (!analysis && !hasSavedPalette)
+  );
 
   const [simulatedCanvasUrl, setSimulatedCanvasUrl] = useState(userImage);
 
@@ -156,7 +223,7 @@ export default function TryShadesPage() {
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
       try {
-        let landmarks = getCachedLandmarks(location.state?.analysis, userImage, 'auto', canvas.width, canvas.height);
+        let landmarks = getCachedLandmarks(analysis, userImage, 'auto', canvas.width, canvas.height);
         if (!landmarks) {
           try {
             landmarks = await detectRealLandmarksInBrowser(userImage);
@@ -173,7 +240,7 @@ export default function TryShadesPage() {
 
         if (landmarks) {
           setLandmarksMissing(false);
-          const faceShape = location.state?.analysis?.face_shape || 'Oval';
+          const faceShape = effectiveSimShape;
 
           if (activeTab === 'Lipstick') {
             applyLipstickToCanvas(ctx, canvas.width, canvas.height, landmarks, {
@@ -237,11 +304,18 @@ export default function TryShadesPage() {
       setSimulatedCanvasUrl(canvas.toDataURL('image/jpeg', 0.92));
     };
     img.src = userImage;
-  }, [activeTab, userImage, location.state, foundationCoverage]);
+  }, [activeTab, userImage, analysis, effectiveSimShape, foundationCoverage]);
 
   useEffect(() => {
+    if (isBlockedSimulation) {
+      navigate('/capture', { replace: true });
+    }
+  }, [isBlockedSimulation, navigate]);
+
+  useEffect(() => {
+    if (isBlockedSimulation) return;
     applyShadeToCanvas(currentShade);
-  }, [currentShade, applyShadeToCanvas]);
+  }, [currentShade, applyShadeToCanvas, isBlockedSimulation]);
 
   const handleApplyShade = () => {
     applyShadeToCanvas(currentShade);
@@ -275,6 +349,8 @@ export default function TryShadesPage() {
     { id: 4, name: "Office Soft", img: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=200&q=80" },
     { id: 5, name: "Date Night", img: "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=200&q=80" },
   ];
+
+  if (isBlockedSimulation) return null;
 
   return (
     <div className="max-w-6xl mx-auto space-y-5 pb-12 font-sans text-[#30232A]">
@@ -360,11 +436,11 @@ export default function TryShadesPage() {
               <span>Facial landmarks could not be detected with confidence on this photo. For 3D shade simulation, please use a well-lit front-facing portrait.</span>
             </div>
           )}
-          <div className="relative rounded-2xl overflow-hidden aspect-[4/5] max-h-[460px] bg-[#30232A] mx-auto">
+          <div className="relative rounded-2xl overflow-hidden aspect-[4/5] max-h-[500px] bg-[#FFF1F5] mx-auto flex items-center justify-center">
             <img
               src={simulatedCanvasUrl}
               alt="Live Simulation"
-              className="w-full h-full object-contain object-center"
+              className="w-full h-full object-cover object-center"
             />
 
             {/* Live applied shade badge */}

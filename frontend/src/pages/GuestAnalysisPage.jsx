@@ -4,6 +4,14 @@ import { Sparkles, ArrowLeft, Check, AlertCircle, RotateCcw, Loader2 } from 'luc
 import { analysisService } from '../services/analysisService';
 import { generateImageSignature } from '../utils/virtualMakeupEngine';
 import { detectFaceLandmarks } from '../utils/faceLandmarkDetector';
+import { classifyFaceShape } from '../utils/faceShapeAnalyzer';
+import {
+  analyzeImageQuality,
+  buildRejectedQualityPayload,
+  BLURRY_ERROR_TITLE,
+  BLURRY_ERROR_MESSAGE,
+} from '../utils/imageQualityAnalyzer';
+import { useAuth } from '../context/AuthContext';
 
 const ANALYSIS_STEPS = [
   { id: 'face_detection', label: 'Face Detection', message: 'Detecting facial boundaries...' },
@@ -80,7 +88,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: skinTone,
           skin_tone_hex: skinToneHex,
           undertone: undertone,
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: skinType,
           confidence: 0.90,
           skin_sample_bounds: { x: sx, y: sy, w: sw, h: sh },
@@ -94,7 +102,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: 'Medium',
           skin_tone_hex: '#D8A782',
           undertone: 'Warm',
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: 'Normal',
           confidence: 0.85
         });
@@ -106,7 +114,7 @@ function analyzeInBrowser(imageSrc) {
         skin_tone: 'Medium',
         skin_tone_hex: '#D8A782',
         undertone: 'Warm',
-        face_shape: 'Oval',
+        face_shape: 'Pending Landmark Analysis',
         skin_type: 'Normal',
         confidence: 0.85
       });
@@ -116,12 +124,14 @@ function analyzeInBrowser(imageSrc) {
 
 export default function GuestAnalysisPage() {
   const navigate = useNavigate();
+  const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [imageData, setImageData] = useState(null);
   const [stepStatuses, setStepStatuses] = useState(
     ANALYSIS_STEPS.map(() => STATUS.WAITING)
   );
   const [scanPosition, setScanPosition] = useState(0);
   const [error, setError] = useState('');
+  const [errorTitle, setErrorTitle] = useState('');
   const [isComplete, setIsComplete] = useState(false);
   const [isFailed, setIsFailed] = useState(false);
   const animFrameRef = useRef(null);
@@ -133,14 +143,27 @@ export default function GuestAnalysisPage() {
   );
   const progress = Math.round((completedCount / ANALYSIS_STEPS.length) * 100);
 
+  // If an authenticated member accesses the guest pipeline, redirect to member flow
   useEffect(() => {
+    if (!authLoading && isAuthenticated && user) {
+      const stored = sessionStorage.getItem('glamai_guest_image');
+      if (stored) {
+        navigate('/processing', { state: { capturedImage: stored }, replace: true });
+      } else {
+        navigate('/capture', { replace: true });
+      }
+    }
+  }, [authLoading, isAuthenticated, user, navigate]);
+
+  useEffect(() => {
+    if (authLoading || (isAuthenticated && user)) return;
     const stored = sessionStorage.getItem('glamai_guest_image');
     if (!stored) {
       navigate('/guest/upload');
       return;
     }
     setImageData(stored);
-  }, [navigate]);
+  }, [authLoading, isAuthenticated, user, navigate]);
 
   // Subtle scanning line animation
   useEffect(() => {
@@ -184,36 +207,148 @@ export default function GuestAnalysisPage() {
   const runAnalysis = useCallback(async () => {
     if (!imageData) return;
     setError('');
+    setErrorTitle('');
     setIsFailed(false);
     setIsComplete(false);
     setStepStatuses(ANALYSIS_STEPS.map(() => STATUS.WAITING));
+    sessionStorage.removeItem('glamai_oval_fallback_signature');
+    sessionStorage.removeItem('glamai_is_oval_fallback');
+    sessionStorage.removeItem('glamai_is_ambiguous');
+    sessionStorage.removeItem('glamai_quality_rejected_signature');
 
     const filename = sessionStorage.getItem('glamai_guest_filename') || 'photo.jpg';
     const file = dataURLtoFile(imageData, filename);
+    const imageSig = generateImageSignature(imageData);
 
     try {
-      // Step 1: Face Detection
+      // Step 1: Real Human Face & Landmark Detection (authoritative across Local & Vercel)
       updateStep(0, STATUS.ANALYZING);
-      await delay(500);
+      await delay(300);
 
-      let validateResult;
+      let apiValidateDetected = null;
       try {
-        validateResult = await analysisService.validatePhoto(file);
-      } catch (err) {
-        validateResult = { detected: true };
+        const validateResult = await analysisService.validatePhoto(file);
+        if (validateResult && validateResult.detected === false) {
+          apiValidateDetected = false;
+        }
+      } catch {
+        // Non-blocking: backend may be offline or serverless; browser MediaPipe determines face presence
       }
 
-      if (!validateResult.detected) {
+      let effectiveLandmarks = null;
+      let detectionDimensions = null;
+      let detectorFailureError = null;
+      let detectorFailureReason = null;
+
+      try {
+        const detResult = await detectFaceLandmarks(imageData);
+        if (detResult && detResult.success && detResult.faceDetected && Array.isArray(detResult.landmarks) && detResult.landmarks.length >= 468) {
+          effectiveLandmarks = detResult.landmarks;
+          detectionDimensions = detResult.imageDimensions;
+          console.info(`[GuestAnalysis] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
+        } else {
+          console.warn('[GuestAnalysis] Browser landmark detection reported no face:', detResult?.error);
+          detectorFailureError = detResult?.error || 'No human face detected in the image.';
+          detectorFailureReason = detResult?.reason || null;
+        }
+      } catch (e) {
+        console.error('[GuestAnalysis] In-browser MediaPipe detection failed:', e);
+        detectorFailureError = e.message || 'Detection exception';
+      }
+
+      const hasValidDimensions = (
+        detectionDimensions &&
+        typeof detectionDimensions.width === 'number' &&
+        typeof detectionDimensions.height === 'number' &&
+        Number.isFinite(detectionDimensions.width) &&
+        Number.isFinite(detectionDimensions.height) &&
+        detectionDimensions.width > 0 &&
+        detectionDimensions.height > 0
+      );
+
+      const hasVerifiedHumanFace = Boolean(
+        effectiveLandmarks &&
+        effectiveLandmarks.length >= 468 &&
+        hasValidDimensions &&
+        apiValidateDetected !== false
+      );
+
+      if (!hasVerifiedHumanFace) {
         updateStep(0, STATUS.FAILED);
-        setError(validateResult.message || "We couldn't detect a clear face. Please upload a front-facing photo with good lighting.");
+        sessionStorage.removeItem('glamai_face_landmarks');
+        sessionStorage.removeItem('glamai_guest_palette');
+
+        const isDimensionFailure = Boolean(effectiveLandmarks && effectiveLandmarks.length >= 468 && !hasValidDimensions);
+        const errorType = isDimensionFailure
+          ? 'INVALID_IMAGE_DIMENSIONS'
+          : (detectorFailureReason || 'NO_FACE_DETECTED');
+        const qualityFlag = isDimensionFailure ? 'INVALID_IMAGE_DIMENSIONS' : (detectorFailureReason || 'NO_FACE_DETECTED');
+
+        sessionStorage.setItem('glamai_guest_analysis', JSON.stringify({
+          face_detected: false,
+          image_signature: imageSig,
+          landmarks: null,
+          face_shape: 'Unverified',
+          face_shape_details: {
+            source: 'pipeline_detector_failure',
+            is_classifier_evaluated: false,
+            error_type: errorType,
+            error_message: detectorFailureError || "We couldn't detect a human face in this image.",
+            primary_shape: 'Unverified',
+            secondary_shape: null,
+            top_candidate: 'Unverified',
+            confidence_tier: 'Unverified',
+            ambiguity_margin: 0.0,
+            affinities: {},
+            is_ambiguous: false,
+            diagnostics: {
+              status: 'detector_failure',
+              quality_flags: [qualityFlag],
+              is_calibrated: false,
+              calibration_status: 'unverified_detector_failure'
+            }
+          }
+        }));
+
+        setErrorTitle('No Face Detected');
+        setError(
+          detectorFailureReason
+            ? detectorFailureError
+            : "We couldn't detect a human face in this image. Please upload a clear photo showing your face to continue."
+        );
         setIsFailed(true);
         return;
       }
+
       updateStep(0, STATUS.COMPLETED);
 
-      // Step 2: Skin Tone Analysis
+      // Step 1b: Client-side face-ROI blur & sharpness gate before skin analysis / shape classification
+      const qualityResult = await analyzeImageQuality(imageData, effectiveLandmarks);
+      if (!qualityResult.success || qualityResult.isBlurry) {
+        updateStep(1, STATUS.FAILED);
+        sessionStorage.removeItem('glamai_face_landmarks');
+        sessionStorage.removeItem('glamai_guest_palette');
+        sessionStorage.removeItem('glamai_recommendation');
+        if (imageSig) {
+          sessionStorage.setItem('glamai_quality_rejected_signature', imageSig);
+        }
+
+        const blurPayload = buildRejectedQualityPayload({
+          imageSignature: imageSig,
+          qualityResult,
+        });
+        // Guest session cleanup must only affect guest-owned data. Never touch glamai_member_analysis!
+        sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(blurPayload));
+
+        setErrorTitle(BLURRY_ERROR_TITLE);
+        setError(BLURRY_ERROR_MESSAGE);
+        setIsFailed(true);
+        return;
+      }
+
+      // Step 2: Skin Tone Analysis (colorimetry only after verified face & sharpness check)
       updateStep(1, STATUS.ANALYZING);
-      await delay(400);
+      await delay(300);
 
       let analysisData = null;
       try {
@@ -226,61 +361,45 @@ export default function GuestAnalysisPage() {
       if (!analysisData || !analysisData.face_detected) {
         analysisData = await analyzeInBrowser(imageData);
       }
+      analysisData.face_detected = true;
+      analysisData.image_quality_passed = true;
+      analysisData.is_blurry = false;
+      analysisData.sharpness_score = qualityResult.sharpnessScore;
       updateStep(1, STATUS.COMPLETED);
 
       // Step 3: Skin Type Analysis
       updateStep(2, STATUS.ANALYZING);
-      await delay(500);
+      await delay(300);
       updateStep(2, STATUS.COMPLETED);
 
-      // Step 4: Face Shape Analysis
+      // Step 4: Face Shape Analysis (unmodified Phase 2A Config_3 engine)
       updateStep(3, STATUS.ANALYZING);
-      await delay(450);
+      await delay(300);
+      analysisData.image_signature = imageSig;
+      analysisData.landmarks = effectiveLandmarks;
+      sessionStorage.setItem('glamai_face_landmarks', JSON.stringify({
+        landmarks: effectiveLandmarks,
+        image_signature: imageSig
+      }));
+
+      const shapeResult = classifyFaceShape(effectiveLandmarks, detectionDimensions);
+      analysisData.face_shape = shapeResult.primary_shape;
+      analysisData.face_shape_details = shapeResult;
       updateStep(3, STATUS.COMPLETED);
 
-      // Step 5: Recommendations
+      // Step 5: Recommendations preparation
       updateStep(4, STATUS.ANALYZING);
-      await delay(400);
+      await delay(250);
       updateStep(4, STATUS.COMPLETED);
 
-      // Attach image signature to guarantee cache safety and 1:1 image binding
-      analysisData.image_signature = generateImageSignature(imageData);
-      // Authentic MediaPipe 478 Landmark Detection in browser
-      let effectiveLandmarks = analysisData.landmarks;
-      if (!effectiveLandmarks || !Array.isArray(effectiveLandmarks) || effectiveLandmarks.length < 468) {
-        try {
-          const detResult = await detectFaceLandmarks(imageData);
-          if (detResult && detResult.success && detResult.landmarks && detResult.landmarks.length >= 468) {
-            effectiveLandmarks = detResult.landmarks;
-            console.info(`[GuestAnalysis] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
-          } else {
-            console.warn('[GuestAnalysis] Browser landmark detection reported no face:', detResult?.error);
-            effectiveLandmarks = null;
-          }
-        } catch (e) {
-          console.error('[GuestAnalysis] In-browser MediaPipe detection failed:', e);
-          effectiveLandmarks = null;
-        }
-      }
-
-      // Never use synthetic or canonical fallback landmarks
-      if (effectiveLandmarks && effectiveLandmarks.length >= 468) {
-        analysisData.landmarks = effectiveLandmarks;
-        sessionStorage.setItem('glamai_face_landmarks', JSON.stringify({
-          landmarks: effectiveLandmarks,
-          image_signature: analysisData.image_signature
-        }));
-      } else {
-        analysisData.landmarks = null;
-        sessionStorage.removeItem('glamai_face_landmarks');
-      }
-
+      // Guest session cleanup must only affect guest-owned data. Never touch glamai_member_analysis!
       sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(analysisData));
       setIsComplete(true);
 
     } catch (err) {
       console.error('Analysis failed:', err);
-      setError('Something went wrong during analysis. Please try again.');
+      setErrorTitle('Analysis Error');
+      setError('Something went wrong during analysis. Please upload a clear photo showing your face to continue.');
       setIsFailed(true);
     }
   }, [imageData, updateStep]);
@@ -295,6 +414,7 @@ export default function GuestAnalysisPage() {
   const handleRetry = () => {
     hasStarted.current = false;
     setError('');
+    setErrorTitle('');
     setIsFailed(false);
     setIsComplete(false);
     setTimeout(() => {
@@ -371,13 +491,13 @@ export default function GuestAnalysisPage() {
                   AI Vision Scan
                 </span>
                 <h2 className="text-xl sm:text-2xl font-serif font-bold text-[#30232A] mt-0.5">
-                  {isComplete ? 'Analysis Complete!' : isFailed ? 'Analysis Failed' : 'Analyzing Your Face...'}
+                  {isComplete ? 'Analysis Complete!' : isFailed ? (errorTitle || 'No Face Detected') : 'Analyzing Your Face...'}
                 </h2>
                 <p className="text-xs text-[#30232A]/70 mt-0.5">
                   {isComplete
                     ? 'Your unique facial landmarks and skin profile have been processed.'
                     : isFailed
-                      ? 'Please check the error below and try another photo.'
+                      ? 'Please upload a clear photo showing a human face to continue.'
                       : 'Detecting facial features and personalizing your makeup recommendations.'}
                 </p>
               </div>
@@ -446,28 +566,49 @@ export default function GuestAnalysisPage() {
 
               {/* Error Alert */}
               {error && (
-                <div className="mb-5 flex items-start gap-2 bg-rose-50 border border-rose-200 rounded-2xl px-3.5 py-2.5 text-xs text-rose-700">
-                  <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-                  <span>{error}</span>
+                <div className="mb-5 flex items-start gap-2.5 bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 text-xs text-rose-700">
+                  <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0 text-rose-600" />
+                  <div className="space-y-0.5">
+                    {errorTitle && <p className="font-bold text-rose-800">{errorTitle}</p>}
+                    <p>{error}</p>
+                  </div>
                 </div>
               )}
 
               {/* Action Buttons */}
-              <div className="flex items-center gap-3">
-                {isFailed && (
+              <div className="flex flex-wrap items-center gap-3">
+                {isFailed && errorTitle === BLURRY_ERROR_TITLE && (
+                  <>
+                    <button
+                      onClick={() => navigate('/guest/upload', { state: { retakeMode: 'camera' } })}
+                      className="px-5 py-2.5 text-xs font-bold text-white bg-[#B92F60] hover:bg-[#C94D78] rounded-xl shadow-xs transition-all flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Retake Photo
+                    </button>
+                    <button
+                      onClick={() => navigate('/guest/upload', { state: { retakeMode: 'upload' } })}
+                      className="px-4 py-2.5 text-xs font-semibold text-[#30232A] hover:bg-[#FFF1F5] border border-[#F8DCE5] bg-white rounded-xl transition-colors"
+                    >
+                      Upload Another Photo
+                    </button>
+                  </>
+                )}
+
+                {isFailed && errorTitle !== BLURRY_ERROR_TITLE && (
                   <>
                     <button
                       onClick={() => navigate('/guest/upload')}
-                      className="px-4 py-2 text-xs font-semibold text-[#30232A]/70 hover:text-[#30232A] border border-[#F8DCE5] rounded-xl transition-colors"
+                      className="px-5 py-2.5 text-xs font-bold text-white bg-[#B92F60] hover:bg-[#C94D78] rounded-xl shadow-xs transition-all flex items-center gap-1.5"
                     >
-                      New Photo
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Retake / Upload Another Photo
                     </button>
                     <button
                       onClick={handleRetry}
-                      className="px-5 py-2 text-xs font-semibold text-white bg-[#B92F60] hover:bg-[#C94D78] rounded-xl shadow-xs transition-all flex items-center gap-1.5"
+                      className="px-4 py-2.5 text-xs font-semibold text-[#30232A]/70 hover:text-[#30232A] border border-[#F8DCE5] rounded-xl transition-colors"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Retry Analysis
+                      Retry Scan
                     </button>
                   </>
                 )}

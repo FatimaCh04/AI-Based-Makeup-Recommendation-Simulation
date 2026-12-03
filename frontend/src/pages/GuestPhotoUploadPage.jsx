@@ -57,10 +57,38 @@ export default function GuestPhotoUploadPage() {
     if (!videoRef.current || !canvasRef.current) return;
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    const targetRatio = 3 / 4; // Match Member webcam 3:4 portrait framing
+    const videoRatio = vw / vh;
+
+    let sx = 0, sy = 0, sWidth = vw, sHeight = vh;
+
+    if (videoRatio > targetRatio) {
+      // Stream is wider than 3:4 (e.g. 16:9 webcam or 4:3), crop sides to center
+      sWidth = vh * targetRatio;
+      sHeight = vh;
+      sx = (vw - sWidth) / 2;
+      sy = 0;
+    } else {
+      // Stream is taller than 3:4 (e.g. 9:16 mobile selfie), crop top/bottom with bias towards face/hair
+      sWidth = vw;
+      sHeight = vw / targetRatio;
+      sx = 0;
+      sy = Math.max(0, (vh - sHeight) * 0.35);
+    }
+
+    canvas.width = Math.round(sWidth);
+    canvas.height = Math.round(sHeight);
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0);
+
+    // Mirror horizontally so the captured photo matches the live mirror camera
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.translate(canvas.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, sx, sy, sWidth, sHeight, 0, 0, canvas.width, canvas.height);
+
     canvas.toBlob((blob) => {
       if (blob) {
         const file = new File([blob], 'camera-capture.jpg', { type: 'image/jpeg' });
@@ -69,7 +97,7 @@ export default function GuestPhotoUploadPage() {
         stopCamera();
         setMode('preview');
       }
-    }, 'image/jpeg', 0.92);
+    }, 'image/jpeg', 0.95);
   }, [stopCamera]);
 
   const handleFileSelect = useCallback((e) => {
@@ -111,6 +139,12 @@ export default function GuestPhotoUploadPage() {
     const reader = new FileReader();
     reader.onloadend = () => {
       invalidateLandmarkCache('guest');
+      sessionStorage.removeItem('glamai_guest_analysis');
+      sessionStorage.removeItem('glamai_guest_palette');
+      sessionStorage.removeItem('glamai_oval_fallback_signature');
+      sessionStorage.removeItem('glamai_is_oval_fallback');
+      sessionStorage.removeItem('glamai_is_ambiguous');
+      sessionStorage.removeItem('glamai_quality_rejected_signature');
       sessionStorage.setItem('glamai_guest_image', reader.result);
       sessionStorage.setItem('glamai_guest_filename', imageFile.name);
       navigate('/guest/analysis');
@@ -163,14 +197,14 @@ export default function GuestPhotoUploadPage() {
 
           {/* Camera Mode */}
           {mode === 'camera' && (
-            <div className="max-w-md mx-auto bg-white rounded-3xl border border-[#F8DCE5] shadow-xs overflow-hidden">
-              <div className="relative aspect-[4/3] max-h-[380px] bg-black rounded-t-3xl overflow-hidden">
+            <div className="w-full max-w-sm sm:max-w-md mx-auto bg-white rounded-3xl border border-[#F8DCE5] shadow-xs overflow-hidden">
+              <div className="relative w-full aspect-[3/4] bg-black rounded-t-3xl overflow-hidden flex items-center justify-center">
                 <video
                   ref={videoRef}
                   autoPlay
                   playsInline
                   muted
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-cover object-center"
                   style={{ transform: 'scaleX(-1)' }}
                 />
                 {!cameraReady && (
