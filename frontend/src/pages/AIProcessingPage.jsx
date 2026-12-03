@@ -5,8 +5,10 @@ import {
   AlertCircle, ChevronRight, User, Droplets, Layers, Circle,
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
+import { useAuth } from '../context/AuthContext';
 import { generateImageSignature } from '../utils/virtualMakeupEngine';
 import { detectFaceLandmarks } from '../utils/faceLandmarkDetector';
+import { classifyFaceShape } from '../utils/faceShapeAnalyzer';
 
 const STEPS = [
   'Face Detection & Alignment',
@@ -91,7 +93,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: skinTone,
           skin_tone_hex: skinToneHex,
           undertone: undertone,
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: skinType,
           confidence: 0.90,
           skin_sample_bounds: { x: sx, y: sy, w: sw, h: sh },
@@ -105,7 +107,7 @@ function analyzeInBrowser(imageSrc) {
           skin_tone: 'Medium',
           skin_tone_hex: '#D8A782',
           undertone: 'Warm',
-          face_shape: 'Oval',
+          face_shape: 'Pending Landmark Analysis',
           skin_type: 'Normal',
           confidence: 0.85
         });
@@ -117,7 +119,7 @@ function analyzeInBrowser(imageSrc) {
         skin_tone: 'Medium',
         skin_tone_hex: '#D8A782',
         undertone: 'Warm',
-        face_shape: 'Oval',
+        face_shape: 'Pending Landmark Analysis',
         skin_type: 'Normal',
         confidence: 0.85
       });
@@ -128,6 +130,7 @@ function analyzeInBrowser(imageSrc) {
 export default function AIProcessingPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { isAuthenticated } = useAuth();
 
   const capturedImage =
     location.state?.capturedImage ||
@@ -138,6 +141,7 @@ export default function AIProcessingPage() {
   const [currentStep, setCurrentStep] = useState(0);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
+  const [errorTitle, setErrorTitle] = useState('');
   const [analysis, setAnalysis] = useState(null);
   const hasRun = useRef(false);
 
@@ -149,22 +153,111 @@ export default function AIProcessingPage() {
       return;
     }
     sessionStorage.setItem('glamai_guest_image', capturedImage);
+    if (location.state?.resumeProfile && location.state?.analysis && location.state.analysis.face_detected !== false && location.state.analysis.face_shape !== 'Unverified') {
+      setAnalysis(location.state.analysis);
+      setProgress(100);
+      setPhase('profile');
+      return;
+    }
     runAnalysis();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function runAnalysis() {
     setPhase('analyzing');
     setError('');
+    setErrorTitle('');
+    sessionStorage.removeItem('glamai_oval_fallback_signature');
+    sessionStorage.removeItem('glamai_is_oval_fallback');
+    sessionStorage.removeItem('glamai_is_ambiguous');
+    sessionStorage.removeItem('glamai_recommendation');
+
     try {
-      setCurrentStep(0); setProgress(10);
-      await delay(200);
+      setCurrentStep(0); setProgress(15);
+      await delay(150);
 
       const blob = dataURLtoBlob(capturedImage);
       if (!blob) throw new Error('Could not read image data.');
+      const imgSig = generateImageSignature(capturedImage);
+
+      // Step 1: Real Human Face & Landmark Detection (authoritative across Local & Vercel)
+      let effectiveLandmarks = null;
+      let detectionDimensions = null;
+      let detectorFailureError = null;
+
+      try {
+        const detResult = await detectFaceLandmarks(capturedImage);
+        if (detResult && detResult.success && detResult.faceDetected && Array.isArray(detResult.landmarks) && detResult.landmarks.length >= 468) {
+          effectiveLandmarks = detResult.landmarks;
+          detectionDimensions = detResult.imageDimensions;
+          console.info(`[AIProcessing] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
+        } else {
+          console.warn('[AIProcessing] Browser landmark detection failed or reported no face:', detResult?.error);
+          detectorFailureError = detResult?.error || 'No human face detected in the image.';
+        }
+      } catch (e) {
+        console.error('[AIProcessing] In-browser MediaPipe detection failed:', e);
+        detectorFailureError = e.message || 'Detection exception';
+      }
+
+      const hasValidDimensions = (
+        detectionDimensions &&
+        typeof detectionDimensions.width === 'number' &&
+        typeof detectionDimensions.height === 'number' &&
+        Number.isFinite(detectionDimensions.width) &&
+        Number.isFinite(detectionDimensions.height) &&
+        detectionDimensions.width > 0 &&
+        detectionDimensions.height > 0
+      );
+
+      if (!effectiveLandmarks || effectiveLandmarks.length < 468 || !hasValidDimensions) {
+        sessionStorage.removeItem('glamai_face_landmarks');
+        sessionStorage.removeItem('glamai_recommendation');
+
+        const isDimensionFailure = Boolean(effectiveLandmarks && effectiveLandmarks.length >= 468 && !hasValidDimensions);
+        const failurePayload = {
+          face_detected: false,
+          image_signature: imgSig,
+          landmarks: null,
+          face_shape: 'Unverified',
+          face_shape_details: {
+            source: 'pipeline_detector_failure',
+            is_classifier_evaluated: false,
+            error_type: isDimensionFailure ? 'INVALID_IMAGE_DIMENSIONS' : 'NO_FACE_DETECTED',
+            error_message: detectorFailureError || "We couldn't detect a human face in this image.",
+            primary_shape: 'Unverified',
+            secondary_shape: null,
+            top_candidate: 'Unverified',
+            confidence_tier: 'Unverified',
+            ambiguity_margin: 0.0,
+            affinities: {},
+            is_ambiguous: false,
+            diagnostics: {
+              status: 'detector_failure',
+              quality_flags: [isDimensionFailure ? 'INVALID_IMAGE_DIMENSIONS' : 'NO_FACE_DETECTED'],
+              is_calibrated: false,
+              calibration_status: 'unverified_detector_failure'
+            }
+          }
+        };
+
+        if (isAuthenticated) {
+          sessionStorage.setItem('glamai_member_analysis', JSON.stringify(failurePayload));
+          sessionStorage.removeItem('glamai_guest_analysis');
+        } else {
+          sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(failurePayload));
+          sessionStorage.removeItem('glamai_member_analysis');
+        }
+
+        setErrorTitle('No Face Detected');
+        setError("We couldn't detect a human face in this image. Please upload a clear photo showing your face to continue.");
+        setPhase('error');
+        return;
+      }
+
       const formData = new FormData();
       formData.append('image', blob, 'capture.jpg');
 
-      setCurrentStep(1); setProgress(30);
+      setCurrentStep(1); setProgress(35);
 
       let raw = null;
       try {
@@ -182,15 +275,19 @@ export default function AIProcessingPage() {
       }
 
       setCurrentStep(2); setProgress(55);
-      await delay(250);
+      await delay(200);
       setCurrentStep(3); setProgress(75);
-      await delay(250);
+      await delay(200);
       setCurrentStep(4); setProgress(95);
-      await delay(350);
+      await delay(250);
 
-      const imgSig = generateImageSignature(capturedImage);
+      // Authoritative Phase 2A face shape classification (unmodified Config_3 engine)
+      const shapeResult = classifyFaceShape(effectiveLandmarks, detectionDimensions);
+
       const safeAnalysis = {
-        face_shape:          raw.face_shape          || 'Oval',
+        face_detected:       true,
+        face_shape:          shapeResult.primary_shape,
+        face_shape_details:  shapeResult,
         skin_tone:           raw.skin_tone           || 'Medium',
         skin_tone_hex:       raw.skin_tone_hex       || '#D8A782',
         undertone:           raw.undertone           || 'Warm',
@@ -199,9 +296,9 @@ export default function AIProcessingPage() {
         nose_characteristics:'Straight',
         lip_shape:           'Medium',
         confidence:          raw.confidence          || 0.85,
-        landmarks:           raw.landmarks           || null,
+        landmarks:           effectiveLandmarks,
         face_bounds:         raw.face_bounds         || null,
-        image_size:          raw.image_size          || null,
+        image_size:          raw.image_size          || detectionDimensions,
         face_shape_metrics:  raw.face_shape_metrics  || null,
         pose_assessment:     raw.pose_assessment     || null,
         skin_tone_metrics:   raw.skin_tone_metrics   || null,
@@ -209,45 +306,28 @@ export default function AIProcessingPage() {
         image_signature:     imgSig,
       };
 
-      // Authentic MediaPipe 478 Landmark Detection in browser
-      let effectiveLandmarks = raw.landmarks;
-      if (!effectiveLandmarks || !Array.isArray(effectiveLandmarks) || effectiveLandmarks.length < 468) {
-        try {
-          const detResult = await detectFaceLandmarks(capturedImage);
-          if (detResult && detResult.success && detResult.landmarks && detResult.landmarks.length >= 468) {
-            effectiveLandmarks = detResult.landmarks;
-            console.info(`[AIProcessing] Detected ${detResult.landmarks.length} authentic MediaPipe landmarks in browser.`);
-          } else {
-            console.warn('[AIProcessing] Browser landmark detection reported no face:', detResult?.error);
-            effectiveLandmarks = null;
-          }
-        } catch (e) {
-          console.error('[AIProcessing] In-browser MediaPipe detection failed:', e);
-          effectiveLandmarks = null;
-        }
-      }
+      sessionStorage.setItem('glamai_face_landmarks', JSON.stringify({
+        landmarks: effectiveLandmarks,
+        image_signature: imgSig
+      }));
 
-      // Never use synthetic or canonical fallback landmarks
-      if (effectiveLandmarks && effectiveLandmarks.length >= 468) {
-        safeAnalysis.landmarks = effectiveLandmarks;
-        sessionStorage.setItem('glamai_face_landmarks', JSON.stringify({
-          landmarks: effectiveLandmarks,
-          image_signature: imgSig
-        }));
+      // Member / Guest Session Separation
+      if (isAuthenticated) {
+        sessionStorage.setItem('glamai_member_analysis', JSON.stringify(safeAnalysis));
+        sessionStorage.removeItem('glamai_guest_analysis');
       } else {
-        safeAnalysis.landmarks = null;
-        sessionStorage.removeItem('glamai_face_landmarks');
+        sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(safeAnalysis));
+        sessionStorage.removeItem('glamai_member_analysis');
       }
 
-      sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(safeAnalysis));
-      sessionStorage.setItem('glamai_member_analysis', JSON.stringify(safeAnalysis));
       setAnalysis(safeAnalysis);
       setProgress(100);
-      await delay(300);
+      await delay(250);
       setPhase('profile');
 
     } catch (err) {
       console.error('[AIProcessing] Error:', err);
+      setErrorTitle('Analysis Failed');
       setError(
         err.response?.data?.error ||
         err.response?.data?.message ||
@@ -258,9 +338,55 @@ export default function AIProcessingPage() {
     }
   }
 
-  function handleProceedToEventSelection() {
+  function handleContinueWithOvalFallback() {
+    if (!analysis) return;
+    const authenticSig = typeof analysis.image_signature === 'string' && analysis.image_signature.trim().length > 0
+      ? analysis.image_signature.trim()
+      : generateImageSignature(capturedImage);
+
+    // Keep original face_shape prediction ('Uncertain') intact; store fallback separately
+    const updatedAnalysis = {
+      ...analysis,
+      oval_fallback_selected: true,
+      temporary_styling_archetype: 'Oval',
+    };
+
+    sessionStorage.setItem('glamai_oval_fallback_signature', authenticSig);
+    sessionStorage.setItem('glamai_is_oval_fallback', 'true');
+    if (isAuthenticated) {
+      sessionStorage.setItem('glamai_member_analysis', JSON.stringify(updatedAnalysis));
+      sessionStorage.removeItem('glamai_guest_analysis');
+    } else {
+      sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(updatedAnalysis));
+      sessionStorage.removeItem('glamai_member_analysis');
+    }
+
+    setAnalysis(updatedAnalysis);
     navigate('/select-event', {
-      state: { capturedImage, analysis },
+      state: { capturedImage, analysis: updatedAnalysis, isOvalFallback: true },
+    });
+  }
+
+  function handleProceedToEventSelection() {
+    if (!analysis || analysis.face_detected === false || analysis.face_shape === 'Unverified') {
+      navigate('/capture');
+      return;
+    }
+    if (analysis.face_shape === 'Uncertain') {
+      const authenticSig = typeof analysis.image_signature === 'string' ? analysis.image_signature.trim() : '';
+      const storedFallbackSig = sessionStorage.getItem('glamai_oval_fallback_signature');
+      const hasFallback = Boolean(
+        (analysis.oval_fallback_selected && analysis.temporary_styling_archetype === 'Oval') ||
+        (authenticSig && storedFallbackSig && storedFallbackSig === authenticSig)
+      );
+      if (!hasFallback) return;
+      navigate('/select-event', {
+        state: { capturedImage, analysis, isOvalFallback: true },
+      });
+      return;
+    }
+    navigate('/select-event', {
+      state: { capturedImage, analysis, isOvalFallback: false },
     });
   }
 
@@ -375,6 +501,7 @@ export default function AIProcessingPage() {
 
   // ── Render: Error phase ───────────────────────────────────────────────────
   if (phase === 'error') {
+    const isNoFace = errorTitle === 'No Face Detected';
     return (
       <div className="max-w-4xl mx-auto space-y-8 pb-12 font-sans text-[#30232A]">
         <div className="flex items-center gap-3">
@@ -385,25 +512,32 @@ export default function AIProcessingPage() {
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 className="text-xl sm:text-2xl font-serif font-bold text-[#30232A]">Analysis Failed</h1>
+            <h1 className="text-xl sm:text-2xl font-serif font-bold text-[#30232A]">
+              {errorTitle || 'Analysis Failed'}
+            </h1>
           </div>
         </div>
         <div className="flex flex-col items-center gap-5 p-10 bg-white rounded-3xl border border-rose-200 shadow-xs text-center">
           <AlertCircle className="w-12 h-12 text-rose-500" />
-          <p className="text-sm font-semibold text-rose-700 max-w-md">{error}</p>
-          <div className="flex gap-3">
+          <div className="space-y-2 max-w-md">
+            <h2 className="text-base font-bold text-rose-800">{errorTitle || 'Analysis Failed'}</h2>
+            <p className="text-sm font-medium text-rose-700">{error}</p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               onClick={() => navigate('/capture')}
-              className="px-5 py-2.5 rounded-2xl bg-white border border-[#F8DCE5] text-[#30232A] text-xs font-semibold hover:bg-[#FFF1F5] transition-colors"
+              className="px-6 py-2.5 rounded-2xl bg-[#B92F60] text-white text-xs font-bold hover:bg-[#C94D78] transition-colors shadow-xs"
             >
-              Change Photo
+              Retake / Upload Another Photo
             </button>
-            <button
-              onClick={() => { hasRun.current = false; runAnalysis(); }}
-              className="px-5 py-2.5 rounded-2xl bg-[#B92F60] text-white text-xs font-semibold hover:bg-[#C94D78] transition-colors"
-            >
-              Try Again
-            </button>
+            {!isNoFace && (
+              <button
+                onClick={() => { hasRun.current = false; runAnalysis(); }}
+                className="px-5 py-2.5 rounded-2xl bg-white border border-[#F8DCE5] text-[#30232A] text-xs font-semibold hover:bg-[#FFF1F5] transition-colors"
+              >
+                Try Again
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -412,6 +546,8 @@ export default function AIProcessingPage() {
 
   // ── Render: Beauty Profile phase ──────────────────────────────────────────
   const confidencePct = Math.round((analysis?.confidence || 0.85) * 100);
+  const isUncertain = analysis?.face_shape === 'Uncertain';
+  const isAmbiguous = analysis?.face_shape === 'Ambiguous';
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-12 font-sans text-[#30232A]">
@@ -428,7 +564,9 @@ export default function AIProcessingPage() {
             Your Beauty Profile
           </h1>
           <p className="text-xs text-[#30232A]/60">
-            AI analysis complete — select your event to get makeup recommendations
+            {isUncertain
+              ? 'Face detected — choose how to proceed with uncertain face shape estimation'
+              : 'AI analysis complete — select your event to get makeup recommendations'}
           </p>
         </div>
       </div>
@@ -439,17 +577,26 @@ export default function AIProcessingPage() {
         {/* Photo thumbnail */}
         <div className="sm:col-span-4">
           <div className="bg-white rounded-3xl border border-[#F8DCE5] shadow-xs overflow-hidden">
-            <img
-              src={capturedImage}
-              alt="Your photo"
-              className="w-full aspect-[3/4] object-contain object-center bg-[#181316]"
-            />
-            <div className="px-4 py-3 flex items-center justify-between">
+            <div className="relative w-full aspect-[3/4] max-h-[380px] sm:max-h-none overflow-hidden bg-[#FFF1F5] flex items-center justify-center">
+              <img
+                src={capturedImage}
+                alt="Your photo"
+                className="w-full h-full object-cover object-center"
+              />
+            </div>
+            <div className="px-4 py-3 flex items-center justify-between border-t border-[#F8DCE5]/60 bg-white">
               <span className="text-xs font-semibold text-[#30232A]/70">Analyzed Photo</span>
-              <div className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                <CheckCircle2 className="w-3 h-3" />
-                {confidencePct}% Match
-              </div>
+              {isUncertain ? (
+                <div className="flex items-center gap-1.5 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                  <AlertCircle className="w-3 h-3" />
+                  Shape Uncertain
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                  <CheckCircle2 className="w-3 h-3" />
+                  {confidencePct}% Match
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -466,7 +613,7 @@ export default function AIProcessingPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
             {/* Skin Tone */}
             <div className="flex items-center justify-between p-3 rounded-2xl bg-[#FFF1F5] border border-[#F8DCE5]/80">
               <div className="flex items-center gap-2 text-[#30232A]/70 font-medium">
@@ -497,7 +644,14 @@ export default function AIProcessingPage() {
                 <User className="w-3.5 h-3.5 text-[#B92F60]" />
                 Face Shape
               </div>
-              <span className="font-bold text-[#30232A]">{analysis.face_shape}</span>
+              <span className="font-bold text-[#30232A]">
+                {analysis.face_shape}
+                {isAmbiguous && analysis?.face_shape_details?.secondary_shape && (
+                  <span className="text-[10px] text-[#B92F60] font-normal ml-1">
+                    (/ {analysis.face_shape_details.secondary_shape})
+                  </span>
+                )}
+              </span>
             </div>
 
             {/* Skin Type */}
@@ -528,27 +682,60 @@ export default function AIProcessingPage() {
             </div>
           </div>
 
-          {/* AI note */}
-          <div className="p-3 rounded-2xl bg-gradient-to-r from-[#FFF1F5] to-white border border-[#F8DCE5] text-[11px] text-[#B92F60] flex items-start gap-2">
-            <Sparkles className="w-4 h-4 flex-shrink-0 mt-0.5" />
-            <span>
-              Your beauty profile is ready. Now select the event you're getting ready for
-              and we'll generate a fully personalized makeup recommendation.
-            </span>
-          </div>
+          {/* Case B: Face Detected but Face Shape Uncertain */}
+          {isUncertain ? (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2.5">
+              <div className="flex items-center gap-2 font-bold text-sm text-amber-800">
+                <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                <span>Face Shape: Uncertain</span>
+              </div>
+              <p className="text-[11px] text-amber-900 font-semibold leading-relaxed">
+                Face shape could not be reliably estimated from this photo.
+              </p>
+              <p className="text-[11px] text-amber-800/90 leading-relaxed">
+                Due to photo framing, tilt, or lighting, your face shape is uncertain. You can retake your photo for personalized contouring, or explicitly continue using <strong>Oval archetype styling rules</strong> as a temporary fallback.
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => navigate('/capture')}
+                  className="px-4 py-2 rounded-xl bg-white border border-amber-300 text-amber-900 font-bold text-xs hover:bg-amber-100 transition-colors shadow-xs"
+                >
+                  Retake Photo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleContinueWithOvalFallback}
+                  className="px-4 py-2 rounded-xl bg-amber-600 text-white font-bold text-xs hover:bg-amber-700 transition-colors shadow-sm"
+                >
+                  Continue with Oval Fallback
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="p-3 rounded-2xl bg-gradient-to-r from-[#FFF1F5] to-white border border-[#F8DCE5] text-[11px] text-[#B92F60] flex items-start gap-2">
+              <Sparkles className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <span>
+                Your beauty profile is ready. Now select the event you're getting ready for
+                and we'll generate a fully personalized makeup recommendation.
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* CTA → Event Selection */}
-      <div className="flex justify-end">
-        <button
-          onClick={handleProceedToEventSelection}
-          className="flex items-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#B92F60] via-[#C94D78] to-[#B92F60] hover:opacity-95 text-white text-sm font-bold shadow-md shadow-[#B92F60]/20 transition-all active:scale-[0.99]"
-        >
-          <span>Select Your Event</span>
-          <ChevronRight className="w-4 h-4" />
-        </button>
-      </div>
+      {/* CTA → Event Selection (Blocked when Face Shape is Uncertain until explicit Oval Fallback is chosen) */}
+      {!isUncertain && (
+        <div className="flex justify-end w-full">
+          <button
+            onClick={handleProceedToEventSelection}
+            className="w-full sm:w-auto flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-gradient-to-r from-[#B92F60] via-[#C94D78] to-[#B92F60] hover:opacity-95 text-white text-sm font-bold shadow-md shadow-[#B92F60]/20 transition-all active:scale-[0.99]"
+          >
+            <span>Select Your Event</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

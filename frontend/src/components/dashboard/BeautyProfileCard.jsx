@@ -4,9 +4,9 @@ import { useNavigate } from 'react-router-dom';
 import { mockUserData } from '../../data/mockUserData';
 import Badge from '../common/Badge';
 
-export default function BeautyProfileCard({ onOpenUploadModal }) {
+export default function BeautyProfileCard({ profileData, onOpenUploadModal }) {
   const navigate = useNavigate();
-  const profile = mockUserData.beautyProfile;
+  const profile = profileData || mockUserData.beautyProfile;
 
   return (
     <div className="relative rounded-3xl bg-white border border-blush-200/80 shadow-soft p-6 space-y-5 flex flex-col justify-between">
@@ -47,14 +47,19 @@ export default function BeautyProfileCard({ onOpenUploadModal }) {
           <div className="flex items-center justify-between text-[11px] text-charcoal-500">
             <span>Face Shape</span>
             <span className="text-[10px] font-bold text-berry-600 bg-berry-50 px-1.5 py-0.2 rounded-md">
-              {profile.faceShape.confidence}
+              {profile.faceShape.details?.confidence_tier || profile.faceShape.confidence || 'Prototype'}
             </span>
           </div>
           <div className="text-sm font-bold text-charcoal-900">
             {profile.faceShape.value}
+            {profile.faceShape.details?.secondary_shape && (
+              <span className="text-[11px] text-berry-600 font-normal ml-1">
+                (/ {profile.faceShape.details.secondary_shape})
+              </span>
+            )}
           </div>
           <p className="text-[10px] text-charcoal-400 truncate">
-            {profile.faceShape.badge}
+            {profile.faceShape.badge || (profile.faceShape.details?.diagnostics?.calibration_disclaimer ? 'Experimental Estimate' : '')}
           </p>
         </div>
 

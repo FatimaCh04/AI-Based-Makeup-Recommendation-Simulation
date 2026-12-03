@@ -7,7 +7,7 @@ export default function BeforeAfterSlider({
   beforeLabel = 'Original',
   afterLabel  = 'Makeup Result',
   className   = '',
-  defaultFit  = 'contain', // 'contain' fits full picture (zoomed out); 'cover' fills box
+  defaultFit  = 'cover', // 'cover' fills box cleanly; 'contain' fits full picture (letterboxed)
 }) {
   const [sliderPosition, setSliderPosition] = useState(50);
   const [isDragging,     setIsDragging]     = useState(false);
@@ -63,7 +63,7 @@ export default function BeforeAfterSlider({
   return (
     <div
       ref={containerRef}
-      className={`relative select-none overflow-hidden rounded-2xl bg-[#1A1417] border border-[#F8DCE5] shadow-sm cursor-ew-resize group touch-none w-full flex items-center justify-center ${className}`}
+      className={`relative select-none overflow-hidden rounded-2xl bg-[#FFF1F5] border border-[#F8DCE5] shadow-sm cursor-ew-resize group touch-none w-full flex items-center justify-center ${className}`}
       style={{ touchAction: 'none' }}
       onMouseDown={(e) => { setIsDragging(true); updatePosition(e.clientX); }}
       onTouchStart={(e) => {

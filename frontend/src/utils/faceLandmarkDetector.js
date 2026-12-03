@@ -198,11 +198,18 @@ export async function detectFaceLandmarks(imageSource) {
       });
     }
 
+    const naturalWidth = element instanceof HTMLImageElement ? element.naturalWidth : (element.naturalWidth || element.width || 0);
+    const naturalHeight = element instanceof HTMLImageElement ? element.naturalHeight : (element.naturalHeight || element.height || 0);
+
     return {
       success: true,
       faceDetected: true,
       landmarks: validatedLandmarks,
       count: validatedLandmarks.length,
+      imageDimensions: {
+        width: naturalWidth,
+        height: naturalHeight,
+      },
     };
   } catch (err) {
     console.error('[FaceLandmarker] Detection exception:', err);

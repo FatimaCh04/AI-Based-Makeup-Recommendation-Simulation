@@ -111,6 +111,11 @@ export default function GuestPhotoUploadPage() {
     const reader = new FileReader();
     reader.onloadend = () => {
       invalidateLandmarkCache('guest');
+      sessionStorage.removeItem('glamai_guest_analysis');
+      sessionStorage.removeItem('glamai_guest_palette');
+      sessionStorage.removeItem('glamai_oval_fallback_signature');
+      sessionStorage.removeItem('glamai_is_oval_fallback');
+      sessionStorage.removeItem('glamai_is_ambiguous');
       sessionStorage.setItem('glamai_guest_image', reader.result);
       sessionStorage.setItem('glamai_guest_filename', imageFile.name);
       navigate('/guest/analysis');

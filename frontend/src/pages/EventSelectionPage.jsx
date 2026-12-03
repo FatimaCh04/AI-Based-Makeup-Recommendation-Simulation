@@ -5,6 +5,7 @@ import {
   Loader2, AlertCircle, CheckCircle2,
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
+import { useAuth } from '../context/AuthContext';
 
 const EVENTS = [
   {
@@ -49,40 +50,121 @@ const EVENTS = [
   },
 ];
 
+const CANONICAL_SHAPES = ['Oval', 'Round', 'Square', 'Heart', 'Oblong'];
+
+function normalizeCanonicalShape(rawShape) {
+  if (!rawShape || typeof rawShape !== 'string') return null;
+  const trimmed = rawShape.trim();
+  return CANONICAL_SHAPES.find(c => c.toLowerCase() === trimmed.toLowerCase()) || null;
+}
+
 export default function EventSelectionPage() {
   const navigate   = useNavigate();
   const location   = useLocation();
+  const { isAuthenticated } = useAuth();
 
   const capturedImage = location.state?.capturedImage || sessionStorage.getItem('glamai_guest_image');
   const analysis = location.state?.analysis || (() => {
-    const s = sessionStorage.getItem('glamai_guest_analysis');
+    const s = isAuthenticated
+      ? (sessionStorage.getItem('glamai_member_analysis') || sessionStorage.getItem('glamai_guest_analysis'))
+      : sessionStorage.getItem('glamai_guest_analysis');
     if (s) try { return JSON.parse(s); } catch {}
     return null;
   })();
+
+  const isNoFaceDetected = Boolean(
+    !analysis ||
+    analysis.face_detected === false ||
+    analysis.face_shape === 'Unverified' ||
+    analysis.face_shape_details?.source === 'pipeline_detector_failure'
+  );
+  const isUncertain = Boolean(!isNoFaceDetected && analysis?.face_shape === 'Uncertain');
+  const isAmbiguous = Boolean(!isNoFaceDetected && analysis?.face_shape === 'Ambiguous');
+
+  const authenticImageSig = (
+    typeof analysis?.image_signature === 'string' && analysis.image_signature.trim().length > 0
+      ? analysis.image_signature.trim()
+      : null
+  );
+  const storedFallbackSig = sessionStorage.getItem('glamai_oval_fallback_signature');
+  const isExplicitOvalFallbackSelected = Boolean(
+    isUncertain && (
+      location.state?.isOvalFallback === true ||
+      Boolean(analysis?.oval_fallback_selected === true && analysis?.temporary_styling_archetype === 'Oval') ||
+      Boolean(authenticImageSig && storedFallbackSig && storedFallbackSig === authenticImageSig)
+    )
+  );
+  const isUncertainWithoutFallback = Boolean(isUncertain && !isExplicitOvalFallbackSelected);
 
   const [selected,   setSelected]   = useState(null);
   const [generating, setGenerating] = useState(false);
   const [error,      setError]      = useState('');
 
   async function handleGenerate() {
+    if (isNoFaceDetected) {
+      setError('No valid human face was detected. Please upload a clear photo showing your face first.');
+      return;
+    }
+    if (isUncertainWithoutFallback) {
+      setError('Face shape is uncertain. Please return to your Beauty Profile to retake your photo or confirm Oval fallback.');
+      return;
+    }
+    const validCandidate = normalizeCanonicalShape(analysis?.face_shape_details?.top_candidate);
+    if (isAmbiguous && !validCandidate) {
+      setError('Ambiguous face shape could not identify a valid candidate archetype. Please retake your photo with direct, even lighting.');
+      return;
+    }
+    const validCanonical = normalizeCanonicalShape(analysis?.face_shape);
+    if (!isAmbiguous && !isUncertain && !validCanonical) {
+      setError('Unrecognized face shape detected. Please retake your photo.');
+      return;
+    }
     if (!selected || !analysis) {
       setError(!selected ? 'Please select an event.' : 'Beauty profile missing. Please go back and retake your photo.');
       return;
     }
     setError(''); setGenerating(true);
     try {
-      const res = await apiClient.post('/recommendations/generate', { analysis, occasion: selected });
+      let matchingShape;
+      if (isUncertain && isExplicitOvalFallbackSelected) {
+        matchingShape = 'Oval';
+      } else if (isAmbiguous) {
+        matchingShape = validCandidate;
+      } else {
+        matchingShape = validCanonical;
+      }
+
+      const recPayload = {
+        analysis: {
+          ...analysis,
+          face_shape: matchingShape
+        },
+        occasion: selected
+      };
+
+      const res = await apiClient.post('/recommendations/generate', recPayload);
       const recommendation = res.data?.recommendation;
       if (recommendation) {
         sessionStorage.setItem('glamai_recommendation', JSON.stringify(recommendation));
         sessionStorage.setItem('glamai_guest_occasion', selected);
       }
+
+      if (isExplicitOvalFallbackSelected && isUncertain && authenticImageSig) {
+        sessionStorage.setItem('glamai_oval_fallback_signature', authenticImageSig);
+        sessionStorage.setItem('glamai_is_oval_fallback', 'true');
+      } else {
+        sessionStorage.removeItem('glamai_oval_fallback_signature');
+        sessionStorage.removeItem('glamai_is_oval_fallback');
+      }
+
       navigate('/result', {
         state: {
           capturedImage,
           selectedEvent: { name: selected === 'Casual' ? 'Casual / Daily Wear' : selected, id: selected.toLowerCase() },
-          analysis,
+          analysis, // Preserves original face_shape ("Uncertain", "Ambiguous", etc.)
           recommendation,
+          isOvalFallback: Boolean(isExplicitOvalFallbackSelected && isUncertain),
+          isAmbiguous: isAmbiguous
         },
       });
     } catch (err) {
@@ -112,7 +194,7 @@ export default function EventSelectionPage() {
       </div>
 
       {/* ── Beauty profile pill strip ────────────────────────── */}
-      {analysis && (
+      {analysis && !isNoFaceDetected && (
         <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-white rounded-2xl border border-[#F3C9D8] shadow-sm text-[11px]">
           <span className="text-[#30232A]/45 font-medium">Your Profile:</span>
           {[
@@ -127,6 +209,11 @@ export default function EventSelectionPage() {
               {label}
             </span>
           ))}
+          {isExplicitOvalFallbackSelected && (
+            <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-800 border border-amber-200 text-[10px]">
+              Temporary Styling Archetype: Oval (User-Selected Fallback)
+            </span>
+          )}
         </div>
       )}
 
@@ -204,27 +291,85 @@ export default function EventSelectionPage() {
         </div>
       )}
 
-      {/* ── Generate button row ──────────────────────────────── */}
-      <div className="flex items-center justify-between gap-4 pt-1">
-        <p className="text-[11px] text-[#30232A]/45 hidden sm:block">
-          {selected
-            ? <span className="flex items-center gap-1"><CheckCircle2 className="w-3 h-3 text-emerald-500" /> Ready to generate your {selected === 'Casual' ? 'Casual / Daily Wear' : selected} look</span>
-            : 'Select an event above to continue'}
-        </p>
-        <button
-          type="button"
-          disabled={!selected || generating}
-          onClick={handleGenerate}
-          className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 rounded-2xl text-white text-sm font-bold shadow-md transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
-          style={{ background: 'linear-gradient(135deg,#C12F65,#D94F83)' }}
-        >
-          {generating ? (
-            <><Loader2 className="w-4 h-4 animate-spin" /><span>Generating...</span></>
-          ) : (
-            <><Sparkles className="w-4 h-4" /><span>Generate My Makeup Look</span></>
-          )}
-        </button>
-      </div>
+      {/* ── No Face Detected Block (Secondary Validation) ── */}
+      {isNoFaceDetected && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs text-rose-800 space-y-2">
+          <div className="flex items-center gap-2 font-bold text-sm">
+            <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+            <span>No valid face detected. Personalized recommendations are blocked.</span>
+          </div>
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => navigate('/capture')}
+              className="px-5 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-colors shadow-sm"
+            >
+              Upload / Capture a Face Photo
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Missing Beauty Profile Confirmation Redirect (Secondary Validation) ── */}
+      {isUncertainWithoutFallback && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 space-y-2">
+          <div className="flex items-center gap-2 font-bold text-sm text-amber-800">
+            <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+            <span>Action required on Beauty Profile before selecting an event.</span>
+          </div>
+          <p className="text-[11px] text-amber-800/90 leading-relaxed">
+            Your face shape is marked Uncertain and no styling fallback has been selected. Please return to your Beauty Profile to retake your photo or confirm temporary Oval styling rules.
+          </p>
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => navigate(capturedImage ? '/processing' : '/capture', capturedImage ? { state: { capturedImage, resumeProfile: true, analysis } } : undefined)}
+              className="px-4 py-2 rounded-xl bg-amber-600 text-white font-bold text-xs hover:bg-amber-700 transition-colors shadow-sm"
+            >
+              Return to Beauty Profile
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Generate button row (Confident / Moderate / Ambiguous / Explicit Oval Fallback) ── */}
+      {!isNoFaceDetected && !isUncertainWithoutFallback && (
+        <div className="flex items-center justify-between gap-4 pt-1">
+          <div className="text-[11px] text-[#30232A]/55 hidden sm:block">
+            {selected ? (
+              <span className="flex items-center gap-1 flex-wrap">
+                <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                Ready to generate your {selected === 'Casual' ? 'Casual / Daily Wear' : selected} look
+                {isAmbiguous && (
+                  <span className="ml-1 text-[10px] text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded-md border border-purple-200">
+                    Ambiguous shape: matching top candidate
+                  </span>
+                )}
+                {isExplicitOvalFallbackSelected && (
+                  <span className="ml-1 text-[10px] text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200">
+                    Temporary Styling Archetype: Oval (User-Selected Fallback · Prediction: Uncertain)
+                  </span>
+                )}
+              </span>
+            ) : (
+              'Select an event above to continue'
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={!selected || generating}
+            onClick={handleGenerate}
+            className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 rounded-2xl text-white text-sm font-bold shadow-md transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ background: 'linear-gradient(135deg,#C12F65,#D94F83)' }}
+          >
+            {generating ? (
+              <><Loader2 className="w-4 h-4 animate-spin" /><span>Generating...</span></>
+            ) : (
+              <><Sparkles className="w-4 h-4" /><span>Generate My Makeup Look</span></>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

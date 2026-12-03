@@ -118,16 +118,25 @@ export default function DashboardPage() {
     const baseImg = look.original_image || look.thumbnail;
     if (baseImg)        sessionStorage.setItem('glamai_guest_image',    baseImg);
     if (look.event)     sessionStorage.setItem('glamai_guest_occasion', look.event);
-    if (look.analysis)  sessionStorage.setItem('glamai_guest_analysis', JSON.stringify(look.analysis));
+    if (look.analysis) {
+      sessionStorage.setItem('glamai_member_analysis', JSON.stringify(look.analysis));
+    } else {
+      sessionStorage.removeItem('glamai_member_analysis');
+    }
     if (look.shades)    sessionStorage.setItem('glamai_guest_palette',  JSON.stringify({ shades: look.shades }));
-    navigate('/result');
+
+    // Purge transient fallback keys
+    sessionStorage.removeItem('glamai_oval_fallback_signature');
+    sessionStorage.removeItem('glamai_is_oval_fallback');
+
+    navigate('/result', { state: { isOvalFallback: false } });
   };
 
   /* ── Derived ─────────────────────────────────────────────────────────────── */
   const name     = user?.name || 'Beauty Enthusiast';
   const first    = name.split(' ')[0];
   const profile  = user?.beauty_profile || (() => {
-    const s = sessionStorage.getItem('glamai_guest_analysis');
+    const s = sessionStorage.getItem('glamai_member_analysis') || sessionStorage.getItem('glamai_guest_analysis');
     if (s) try { return JSON.parse(s); } catch {}
     return null;
   })();
@@ -294,14 +303,46 @@ export default function DashboardPage() {
                   { e:'🎨', l:'Skin Tone',  v: profile.skin_tone  },
                   { e:'💧', l:'Undertone',  v: profile.undertone  },
                   { e:'🌿', l:'Skin Type',  v: profile.skin_type  },
-                  { e:'⬡',  l:'Face Shape', v: profile.face_shape },
-                ].map(({ e, l, v }) => (
-                  <div key={l} className="flex items-center gap-2 text-xs">
-                    <span className="w-5 text-center text-sm flex-shrink-0">{e}</span>
-                    <span className="text-[#30232A]/50 flex-shrink-0">{l}:</span>
-                    <span className="font-bold text-[#30232A] truncate">{v || '—'}</span>
-                  </div>
-                ))}
+                  {
+                    e:'⬡',
+                    l:'Face Shape',
+                    v: profile.face_shape_details?.secondary_shape
+                      ? `${profile.face_shape} (/ ${profile.face_shape_details.secondary_shape})`
+                      : profile.face_shape,
+                    badge: profile.face_shape_details?.confidence_tier,
+                    shapeState: profile.face_shape
+                  },
+                ].map(({ e, l, v, badge, shapeState }) => {
+                  let badgeStyle = "text-[#B92F60] bg-[#FFF1F5] border-[#F8DCE5]";
+                  if (shapeState === 'Ambiguous') {
+                    badgeStyle = "text-purple-700 bg-purple-50 border-purple-200";
+                  } else if (shapeState === 'Uncertain') {
+                    badgeStyle = "text-amber-700 bg-amber-50 border-amber-200";
+                  } else if (shapeState === 'Unverified') {
+                    badgeStyle = "text-rose-700 bg-rose-50 border-rose-200";
+                  }
+
+                  return (
+                    <div key={l} className="flex items-center gap-2 text-xs">
+                      <span className="w-5 text-center text-sm flex-shrink-0">{e}</span>
+                      <span className="text-[#30232A]/50 flex-shrink-0">{l}:</span>
+                      <span className="font-bold text-[#30232A] truncate">{v || '—'}</span>
+                      {badge && (
+                        <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border ${badgeStyle}`}>
+                          {badge}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Calibration Disclaimer: Displayed when present, never assumed */}
+                {profile.face_shape_details?.diagnostics?.calibration_disclaimer && (
+                  <p className="text-[9px] text-[#30232A]/45 pt-1 italic leading-tight">
+                    {profile.face_shape_details?.diagnostics?.is_calibrated === true ? '' : <span className="font-semibold text-amber-700 mr-1">[Prototype]</span>}
+                    {profile.face_shape_details.diagnostics.calibration_disclaimer}
+                  </p>
+                )}
               </div>
             </div>
           ) : (
